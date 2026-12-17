@@ -6,6 +6,71 @@ Core 维护业务语义和可复现的状态变更。Host 管理执行环境、�
 
 以聊天为例，`createSessionRules` 从 `SessionHost` 获取 `now()` 和 `newId()`，返回初始会话、创建、更新、追加后的元数据。调用方在本地事务中保存消息和返回值。`PacketStreamParser` 逐块解析模型输出，`decodePacket` 生成正文、表情区间和外观偏移。文本位置以 UTF-16 代码单元计数，区间为左闭右开。音频、贴图和绘制缓冲区由各端管理。
 
+## 角色与对话业务
+
+`createRoleState` 以角色包的外观能力、人设、规则服务和宿主时钟为输入。`normalize` 从存档恢复业务快照，`startSession` 执行开场规则，`advance` 处理在线或离线的数值变化，`interact` 和 `partInteract` 返回本地对白、动作及表现提示。宿主在加载后和前台恢复时传入实际时间，保存由本地仓储完成。`createDialogue` 和 `createDaily` 在初始化时复制所需的角色数据，按实例维护台词游标和最近使用记录。
+
+一次用户对话的调用顺序：
+
+1. `admitDialogue` 校验输入与交互状态；`runDialogue` 绑定当前会话，分配消息标识并发布待处理状态。
+2. `dialogueConfig` 汇总会话、人设、记忆和世界书。外部共享渠道使用独立的历史和资料范围。宿主为 `generate` 注入角色规划、素材预检及模型调用。
+3. `generateDialogue` 组装检索证据、消息和输出预算，通过 `request(body, onDelta)` 请求模型。宿主在请求闭包内持有凭据与连接。Core 解析可见正文，审核结果，按 UTF-16 偏移关联表现片段。
+4. `runDialogue` 检查取消状态、活动会话及记忆授权，调用一次 `SessionPort.append` 写入用户和助手两条消息。`SessionStore` 在 `SessionRepository.write` 事务中更新消息与会话元数据。临时图片提示使用空上下文槽，隔离会话保留独立历史。
+5. 提交后调用 `publish` 更新宿主窗口、语音与 Player。发布出错时 `committed: true` 标明已落盘。提交前的流式中断由 `interrupted` 交付临时草稿，取消与会话切换释放准备中的表现。
+
+## Core Runtime 与 Platform Adapter
+
+`createCoreRuntime({ registry, binding, platform, create })` 是宿主进程内的调用入口。`createRuntimeRegistry()` 管理同一注册表内的实例和写入权。`binding` 由 `pack`、`profile`、`instance` 组成，三者共享角色标识，实例同时匹配包版本与档案标识。注册表按实例 ID 去重，按档案 ID 授予单个写租约，也支持单独申请只读租约。角色运行时使用写租约。宿主负责跨进程存储协调。
+
+### 生命周期
+
+`create(scope)` 同步返回角色驱动，异步初始化放在 `driver.start()`。`ready` 返回启动结果，`view()` 读取快照，`accepting()` 表示当前可接收角色命令。`prepareClose()` 用于多实例统一确认，确认后宿主可调用 `close({ confirmed: true })`。启动期间 `cancel()` 取消初始化。
+
+| 阶段 | 行为与结果 |
+| --- | --- |
+| `starting` → `ready` | 冻结身份上下文，启动驱动，完成初始化后开放命令 |
+| `confirming` | 调用 `confirmClose()`；用户保留实例时回到 `ready`，结果带 `cancelled: true` |
+| `stopping` | 触发取消信号、清空等待队列、调用 `quiesce()` 并等待在途任务；超时或停用出错进入 `stop-blocked` |
+| `saving` | 正常关闭时用本轮独立的 `commit` 保存；超时或写入出错进入 `save-failed`，本轮提交权到期 |
+| `disposing` | 逆序释放 `scope.own()` 登记的资源；释放出错进入 `dispose-failed` |
+| `stopped`、`cancelled`、`failed` | 释放租约，对应正常关闭、启动取消和启动失败 |
+
+并发关闭共享同一次操作。阻塞与失败阶段保留写租约，宿主可再次调用 `close()`，等待在途任务、重试保存或继续释放剩余资源。驱动通过 `retryQuiesce()` 明确声明停用步骤可重试。`timeoutMs` 默认 5000 ms，桌面角色宿主传入 20000 ms。资源释放共用单调时钟计算的截止时间。
+
+### 任务与系统事件
+
+`scope.task(run)` 跟踪并发工作，`scope.enqueue(run)` 按提交顺序执行，最多容纳 256 个等待项，超出时抛出 `runtime-queue-full`。单项出错后队列继续。异步工作读取 `signal` 并在写入前调用 `commit(() => write())`，把实际写入放在同步回调内。停用时等待项以 `scope-stopped` 结束，执行中的任务配合信号退出。`scope.own(dispose)` 在获取资源时登记释放动作，每实例最多 128 项。
+
+`activity(reason, suspended)` 按顺序维护暂停原因集合，首个原因加入和最后一个原因移除时才调用 `driver.activity(suspended, now)`。桌面将休眠与锁屏分别映射到 `sleep`、`lock`；Pocket 可用 `background` 表示应用后台。驱动负责业务暂停与恢复，Player 的播放时钟和逐帧绘制继续由原生端管理。
+
+### 宿主端口
+
+| `PlatformAdapter` 能力 | 契约与桌面实现 |
+| --- | --- |
+| `now()`、`newId()`、`monotonicMs()` | 分别提供 Unix 毫秒、持久标识、单调毫秒；桌面使用系统时间、UUID 与性能时钟 |
+| `schedule(delayMs, run)` | 一次性计时，返回取消函数。`scope.platform.schedule` 在停止时统一撤销，桌面首帧等待使用此入口 |
+| `createCancellation()` | 可选。桌面使用 `AbortController`；嵌入环境可用 Core 内置的 ES2022 取消信号 |
+| `withRequestScope(instanceId, signal, run)` | 可选。给并发和串行任务绑定请求归属与取消信号。桌面请求预算管理排队和并发，模型传输层管理凭据、网络与流式解码 |
+| `openSessions(context)` | 可选。首次访问时创建并缓存 `SessionPort`，每次使用核对实例写入权。桌面用 `SessionStore` 在 SQLite 事务内追加整批消息与会话元数据 |
+| `readResource(key, context)` | 可选。桌面核对角色包身份与版本，按 `characterResources` 提供 `interactionRules`、`behavior`、`persona`、`appearanceRules`、`interactionDialogue`、`layeredDialogue`、`canonRules`、`relationship`、`profile`、`dialogue`、`facts`、`canonContext` |
+
+驱动使用 `scope.platform.openSessions()` 和 `scope.platform.readResource(key)`，身份上下文由 Runtime 注入。实例关闭后旧会话句柄返回 `scope-stopped`。嵌入宿主提供计时回调并在事件循环内推进 Promise 任务；端口调用属于进程内 API，跨进程收发由 Host Protocol 负责。
+
+### 角色业务端口
+
+宿主为每个角色实例建立独立上下文，按创建顺序登记资源，在实例关闭时逆序释放。桌面使用 Bun Sidecar，Pocket 可以在原生脚本环境中加载 `dist/desket-core.js`，通过同一组业务工厂接入本地能力。
+
+| 入口 | 宿主提供 | Core 输出与提交时机 |
+| --- | --- | --- |
+| `createRoleDialogue` | `manifest`、实例资源端口、哈希与 UTF-16 字素边界；可复用现有 `composition`、`interaction` | 返回 `canon`、`mood`、`dialogue`、`touchDialogue` 和两个规则上下文；自建上下文由调用方释放，借用上下文由原所有者释放 |
+| `createSubstateCatalog`、`createCharacterState` | 经校验的外观清单、素材目录、预设、资源可用性、设置校验与 ID | 解析可见搭配和子状态候选，准备带版本的会话变更。`createAppearanceTurn` 在会话有效、交付可用、计划通过复核时关联回复和事件 |
+| `createDialogueTurn`、`modelRouting.createModelRouter` | 模型传输、计时、取消、凭据存取、诊断和字素边界 | 规划意图、整理表情与换装时机；备用模型切换窗口限于首段正文开始前，冷却表归路由实例所有 |
+| `createTouchLibraryCore` | 角色与互动资料、哈希及取消能力；`TouchLibrarySession` 接收同步持久化回调 | 生成、审核、轮换、消费和跨日恢复；持久化成功后返回选中的台词 |
+| `memoryRuntime`、`memoryRecall`、`companionStore` | 存档事务、授权可见记录、词项及向量命中、哈希和字节数 | 维护提取批次和记忆变更，按时间线与版本合并召回结果，默认上限 6 条、1200 个 UTF-16 码元 |
+| `companion`、`proactive`、`reminders` | 时间、取消、生成、投递和状态持久化 | 处理提醒后再检查主动关心机会，按任务归属和渠道回执更新执行状态 |
+
+角色包的图片、音频和本地路径由资源适配器管理。Core 在选择、预检、对话边界和状态变更时产生离散结果。Player 持有纹理、局部播放时钟和逐帧变换，以场景序号关联准备、上屏和重同步回执。
+
 ## Desket Host Protocol v1
 
 `src/host.ts` 提供 `createHostProtocol`。每条连接独立维护请求序号和待完成任务。版本通过 `HOST_PROTOCOL_VERSION` 标明，桌面沿用现有 JSON 信封，双方在创建连接时选择协议版本。

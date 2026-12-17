@@ -7,6 +7,17 @@
   "exports": {
     ".": "./src/index.ts",
     "./host": "./src/host.ts",
+    "./runtime": "./src/runtime.ts",
+    "./platform-adapter": "./src/platform-adapter.ts",
+    "./dialogue": "./src/dialogue-engine.ts",
+    "./sessions": "./src/session-store.ts",
+    "./role-state": "./src/role-state.ts",
+    "./role-dialogue": "./src/role-dialogue.ts",
+    "./dialogue-turn": "./src/dialogue-turn.ts",
+    "./appearance": "./src/character-state.ts",
+    "./companion": "./src/companion-store.ts",
+    "./collection-worldbook": "./src/collection-worldbook-model.ts",
+    "./memory-recall": "./src/memory-recall.ts",
     "./presentation": "./src/presentation.ts",
     "./reference": "./src/appearance-frame.ts"
   },
