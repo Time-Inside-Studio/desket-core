@@ -1,0 +1,24 @@
+{
+  "name": "@desket/core",
+  "version": "0.1.0-dev",
+  "private": true,
+  "type": "module",
+  "packageManager": "bun@1.4.4",
+  "exports": {
+    ".": "./src/index.ts",
+    "./host": "./src/host.ts",
+    "./presentation": "./src/presentation.ts",
+    "./reference": "./src/appearance-frame.ts"
+  },
+  "scripts": {
+    "build": "bun build src/embedded.ts --target browser --format=iife --outfile dist/desket-core.js",
+    "typecheck": "tsc --noEmit",
+    "test": "bun test ./test",
+    "check": "bun run typecheck && bun run build && bun run test"
+  },
+  "devDependencies": {
+    "@jitl/quickjs-wasmfile-release-sync": "0.32.0",
+    "quickjs-emscripten-core": "0.32.0",
+    "typescript": "7.0.2"
+  }
+}
