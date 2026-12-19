@@ -42,7 +42,7 @@ export type SessionRepository = {
   insertMessages(key: number, entries: { role: string; payload: string; context: string | null }[]): void;
   resetContext(key: number): void;
   clearAllMessages(now: number): void;
-  history(key: number, after: number, limit: number): { role: string; content: string }[];
+  history(key: number, after: number, limit: number, storyKey?: string): { role: string; content: string }[];
 };
 
 export function view(row: SessionRow): SessionRecord {
@@ -209,9 +209,9 @@ export class SessionStore implements SessionPort {
     });
   }
 
-  historyForContext(id = this.active().id, maxTurns = 12) {
+  historyForContext(id = this.active().id, maxTurns = 12, storyKey?: string) {
     const target = this.requireSession(id);
-    return this.repository.history(target.session_key, target.context_after, maxTurns).reverse();
+    return this.repository.history(target.session_key, target.context_after, maxTurns, storyKey).reverse();
   }
 }
 

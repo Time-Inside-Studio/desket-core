@@ -62,6 +62,7 @@ export interface DialogueOptions {
   hasMedia?: boolean;
   scene?: { key?: string; marks?: string[] };
   canonVersion?: unknown;
+  story?: { storyKey: string; storyLabel: string };
 }
 
 export function dialogueConfig(context: {
@@ -106,7 +107,7 @@ export async function runDialogue(input: Input, options: DialogueOptions, ports:
   if (cancelled()) return cancellation;
   const store = externalShared ? null : ports.sessions();
   const session = store?.active();
-  const user = { id: options.id || ports.newId(), time: options.time || ports.now(), channel, text, role: 'user',
+  const user = { id: options.id || ports.newId(), time: options.time || ports.now(), channel, text, role: 'user', ...options.story,
     ...(input.structured ? { dialogue: input.dialogue, action: input.action } : {}) };
   const { role: _role, ...pending }: Pending & { role: string } = user;
   let streaming = true;
@@ -117,7 +118,7 @@ export async function runDialogue(input: Input, options: DialogueOptions, ports:
     ports.pending(pending);
     const config = ports.config(input);
     if (externalShared) Object.assign(config, { memories: [], notes: '', sessionSummary: '', timelineOrder: null, worldbook: null, collectionWorldbook: null });
-    else if (ports.prepareMemories) config.memories = await ports.prepareMemories(text, signal);
+    else if (!options.story && ports.prepareMemories) config.memories = await ports.prepareMemories(text, signal);
     if (cancelled()) return cancel();
     const prepared = ports.prepareMedia ? await ports.prepareMedia(text, config, signal) : { text, images: [], notice: '', localOnly: false };
     if (cancelled()) return cancel();
@@ -177,18 +178,18 @@ export async function runDialogue(input: Input, options: DialogueOptions, ports:
     let presentation: unknown = fallback ? null : turn?.presentation ?? null;
     try { ports.validatePresentation(spokenText, presentation); }
     catch { presentation = ports.localPresentation(spokenText, text, next); }
-    const assistant = { id: ports.newId(), time: ports.now(), role: 'assistant', text: content, spokenText, channel, presentation };
+    const assistant = { id: ports.newId(), time: ports.now(), role: 'assistant', text: content, spokenText, channel, presentation, ...options.story };
     if (store && session) {
-      try { store.append(session.id, [user, assistant], { contextTexts: localOnly ? [null, null] : [userContext, content] }); }
+      try { store.append(session.id, [user, assistant], { contextTexts: localOnly || options.story ? [null, null] : [userContext, content] }); }
       catch (error) { throw Error('聊天记录写入失败，请检查磁盘空间和资料目录权限。', { cause: error }); }
       committed = true;
     }
-    ports.publish(user, assistant, store ? next : null, {
+    ports.publish(user, assistant, store && !options.story ? next : null, {
       canon, appearance: fallback ? null : turn?.appearanceEvent,
       diagnostic: fallback && turn?.diagnostic ? { ...turn.diagnostic, finalPlan: null, fallback: true, reason: 'dialogue-fallback' } : turn?.diagnostic,
       ...(!fallback && scene?.key && turn?.sceneMark && scene.marks?.includes(turn.sceneMark) ? { sceneMark: { scene: scene.key, name: turn.sceneMark } } : {}),
     });
-    if (!localOnly && !externalShared && session?.memoryPolicy !== 'isolated') {
+    if (!options.story && !localOnly && !externalShared && session?.memoryPolicy !== 'isolated') {
       try { ports.remember?.(user, assistant, fallback ? null : turn?.plan, !options.hasMedia && !fallback); }
       catch { ports.memoryFailed?.(); }
     }

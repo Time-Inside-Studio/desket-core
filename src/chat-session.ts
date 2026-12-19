@@ -6,11 +6,12 @@ export type SessionCreateInput = {
   timelineOrder?: number | null;
   memoryPolicy?: MemoryPolicy;
 };
-export type SessionUpdateFields = SessionCreateInput & { pinned?: boolean; archived?: boolean; summary?: string };
+export type SessionUpdateFields = SessionCreateInput & { pinned?: boolean; archived?: boolean; summary?: string; storyKey?: string | null };
 export type SessionUpdateInput = SessionUpdateFields & { id: string; patch?: SessionUpdateFields };
 
 export const MAX_SESSIONS = 200;
-export type SessionRecord = Required<SessionUpdateFields> & {
+export type SessionRecord = Required<Omit<SessionUpdateFields, 'storyKey'>> & {
+  storyKey?: string;
   id: string;
   automaticTitle: 'default' | number | null;
   createdAt: number;
@@ -85,6 +86,8 @@ export function createSessionRules(host: SessionHost) {
     if (typeof patch.pinned === 'boolean') session.pinned = patch.pinned;
     if (typeof patch.archived === 'boolean') session.archived = patch.archived;
     if (typeof patch.summary === 'string') session.summary = patch.summary.slice(0, 2000);
+    if (patch.storyKey === null) delete session.storyKey;
+    else if (patch.storyKey) session.storyKey = patch.storyKey;
     return session;
   }
 

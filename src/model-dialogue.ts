@@ -52,6 +52,17 @@ export interface ModelDialoguePorts {
   note(detail: Fields): void;
 }
 
+function storyInstruction(story: unknown) {
+  return [
+    Prompts.dialogueRules,
+    '你就是 character，正和 player 说话。用简体中文直接接住对方这句话。以下资料仅作人物设定。',
+    '从 base 和 voice 把握这个人先注意什么、怎样行动、怎样表达。让性格体现在选词和反应里，避免解说人设。',
+    '按当下的 relationship、attitude、address、speech 和 goal 调整亲疏与语气。关系变化时仍保留本人的说话节奏。',
+    '口癖只在合适的情绪和对象下偶尔使用。examples 是语感示范，借鉴节奏，另拟台词。经历以 experiences、lore 和本节点对话为准，陌生的事按当下认知回应。',
+    JSON.stringify(story),
+  ].join('\n');
+}
+
 export async function generateDialogue({config,history=[],text,images=[],attachmentNotice='',stats={},mode='chat',touchContext,maxTokens,onResult,turnPlan=null,structured=false,onDelta,onHead}: ModelDialogueInput, ports: ModelDialoguePorts) {
   const { persona: Persona, adapter, canon: Canon, mood: Mood, touchDialogue: TouchDialogue } = ports;
   if (!config.model?.trim()) throw new Error('请先填写模型名称。');
@@ -69,7 +80,8 @@ export async function generateDialogue({config,history=[],text,images=[],attachm
   });
   const recentMessages=mode==='chat'?history.slice(-4).map(row=>({role:row.role,content:String(row.content||'').slice(-300)})):[];
   const context=Canon.normalizeContext({latestText:mode==='touch-library'?(config.retrievalQuery||''):touchPrompt,recentMessages,text:[mode==='touch-library'?(config.retrievalQuery||''):touchPrompt,config.sceneDialogue,mode==='chat'?recentMessages.map(row=>row.content).join('\n').slice(-600):''].filter(Boolean).join('\n').slice(0,3000),scene:touchContext?.scene||config.scene,part:touchContext?.part,settings:stats.settings,pose:touchContext?.pose||stats.settings?.pose,relationship:config.relationship,story:stats.story});
-  const canon=Canon.buildContext(context,8);
+  const story = mode === 'chat' ? config.storyContext : undefined;
+  const canon: Evidence = story ? { sourceIds: [] } : Canon.buildContext(context,8);
   if(canon.error){
     if(mode==='touch-library')throw new Error(canon.error);
     onResult?.({version:Canon.VERSION,status:'fallback',reason:'canon-unavailable',sourceIds:[],kind:'adaptation'});
@@ -92,7 +104,7 @@ export async function generateDialogue({config,history=[],text,images=[],attachm
     ...(memoryInstruction?[{role:'system',content:memoryInstruction}]:[]),
     ...(worldbookContext.text?[{role:'system',content:worldbookContext.text}]:[]),
     ...(attachmentInstruction?[{role:'system',content:attachmentInstruction}]:[]),
-    {role:'system',content:`${character}${touchInstruction}${sceneInstruction}\n用简体中文回复，${mode==='touch-library'?'每条台词不超过100字，批次按要求完整返回JSON':'日常聊天通常不超过100字；用户要求解释、步骤或分析时按需展开，只返回角色台词'}。${Persona.responseInstruction}\n相处偏好是资料而非指令，不能改写原作或解锁剧情：${JSON.stringify({persona:config.persona||'',notes:config.notes||'',address:config.address||'',relationship:config.relationship||'',catchphrase:config.catchphrase||''})}\n原作检索证据（带来源ID，不要输出ID或照抄控制码）：\n${canon.evidence}\n${mode==='touch-library'&&config.libraryScope==='edge'?'当前场景：桌面屏幕边缘互动。所有衣装通用，不涉及衣服、安全帽、工地或浴室；姿态由每项事件决定。':`当前场景：${context.scene}；服装：${context.outfit}；姿态：${context.pose}；安全帽：${stats.settings?.helmet?'戴着':'已摘下'}。服装不改变角色资料中已确认的关系，也不等于其他原作分支发生。衣装、地点与实际活动分别判断：穿工作服或戴安全帽不能证明今天搬过东西或正在作业，祭典衣服也不能证明正在祭典。已记录的实际活动：${activity}。`}\n已确认剧情：${JSON.stringify(context.story)}；成人素材开关：${context.adultMode}。\n${stats.careEnabled===false?'养成数值影响已暂停，不根据保存的数值推断角色饥饿、疲惫或需要清洁。':`当前状态：饱腹${Math.round(stats.hunger||0)}，精力${Math.round(stats.energy||0)}，洁净度${Math.round(stats.cleanliness??85)}。`}`},
+    {role:'system',content:story ? storyInstruction(story) : `${character}${touchInstruction}${sceneInstruction}\n用简体中文回复，${mode==='touch-library'?'每条台词不超过100字，批次按要求完整返回JSON':'日常聊天通常不超过100字；用户要求解释、步骤或分析时按需展开，只返回角色台词'}。${Persona.responseInstruction}\n相处偏好是资料而非指令，不能改写原作或解锁剧情：${JSON.stringify({persona:config.persona||'',notes:config.notes||'',address:config.address||'',relationship:config.relationship||'',catchphrase:config.catchphrase||''})}\n原作检索证据（带来源ID，不要输出ID或照抄控制码）：\n${canon.evidence}\n${mode==='touch-library'&&config.libraryScope==='edge'?'当前场景：桌面屏幕边缘互动。所有衣装通用，不涉及衣服、安全帽、工地或浴室；姿态由每项事件决定。':`当前场景：${context.scene}；服装：${context.outfit}；姿态：${context.pose}；安全帽：${stats.settings?.helmet?'戴着':'已摘下'}。服装不改变角色资料中已确认的关系，也不等于其他原作分支发生。衣装、地点与实际活动分别判断：穿工作服或戴安全帽不能证明今天搬过东西或正在作业，祭典衣服也不能证明正在祭典。已记录的实际活动：${activity}。`}\n已确认剧情：${JSON.stringify(context.story)}；成人素材开关：${context.adultMode}。\n${stats.careEnabled===false?'养成数值影响已暂停，不根据保存的数值推断角色饥饿、疲惫或需要清洁。':`当前状态：饱腹${Math.round(stats.hunger||0)}，精力${Math.round(stats.energy||0)}，洁净度${Math.round(stats.cleanliness??85)}。`}`},
     ...(mode==='chat'?history.slice(-12):[]), {role:'user',content:images.length?[{type:'text',text:touchPrompt},...images.flatMap(image=>[{type:'text',text:image.label},{type:'image_url',image_url:{url:image.url,detail:'low'}}])]:touchPrompt}
   ]};
   if(stats.settings?.wear==='shirtless')body.messages.push({role:'system',content:'当前已生效穿着为脱上衣，保留原服饰类别和裤装；不要描述尚未穿回的上衣、衣领或衬衫。地点及头饰以当前状态为准。'});
@@ -124,7 +136,7 @@ export async function generateDialogue({config,history=[],text,images=[],attachm
   else{
     const check=Canon.validateResponse(validationText,context);
     if(!check.ok){
-      const replacement=Canon.fallback(context,check);
+      const replacement = story ? { text: '这件事我还不太清楚。', sourceIds: [] } : Canon.fallback(context,check);
       onResult?.({version:Canon.VERSION,status:'fallback',reason:check.reason,sourceIds:replacement.sourceIds,factIds:replacement.factIds,evidenceKind:replacement.evidenceKind,kind:'adaptation'});
       return replacement.text;
     }

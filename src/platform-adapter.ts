@@ -45,7 +45,7 @@ export interface SessionPort {
   remove(id: string): ReturnType<SessionPort['list']>;
   readMessages(id?: string, options?: { limit?: number; contextOnly?: boolean }): StoredMessage[];
   append(id: string, rows: StoredMessage[], options?: { contextTexts?: (string | null)[] }): void;
-  historyForContext(id?: string, maxTurns?: number): unknown[];
+  historyForContext(id?: string, maxTurns?: number, storyKey?: string): unknown[];
   resetContext(id?: string): void;
   clearAllMessages(): void;
 }
@@ -100,7 +100,7 @@ export function bindRuntimePlatform(
         remove: (id) => commit(() => store.remove(id)),
         readMessages: (id, options) => commit(() => store.readMessages(id, options)),
         append: (id, rows, options) => commit(() => store.append(id, rows, options)),
-        historyForContext: (id, turns) => commit(() => store.historyForContext(id, turns)),
+        historyForContext: (id, turns, storyKey) => commit(() => store.historyForContext(id, turns, storyKey)),
         resetContext: (id) => commit(() => store.resetContext(id)),
         clearAllMessages: () => commit(() => store.clearAllMessages()),
       };
