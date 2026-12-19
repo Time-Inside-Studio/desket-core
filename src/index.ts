@@ -1,4 +1,6 @@
 export * from './chat-session';
+export * from './group-dialogue';
+export * as portableProfile from './portable-profile';
 export * from './dialogue-packet';
 export { modelPrompts, type PromptRole } from './model-prompts';
 export * from './host';
@@ -63,6 +65,7 @@ export * from './daily-factory';
 export * from './routine-policy';
 export * as carePolicy from './care-policy';
 export * as chatInput from './chat-input';
+export * as chatAssist from './chat-assist';
 export * as memoryRecall from './memory-recall';
 export { resolve as resolvePersona } from './persona-defaults';
 export { SessionStore, type SessionRepository, type SessionProfile, type InitialSessions } from './session-store';

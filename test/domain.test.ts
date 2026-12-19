@@ -11,6 +11,8 @@ test('session rules use injected identity and time while preserving the previous
   expect(session.messageCount).toBe(0);
   expect(rules.update(appended, { pinned: true, summary: '好'.repeat(3000) }).summary).toHaveLength(2000);
   expect(appended.pinned).toBe(false);
+  const greeting = rules.append(session, [{ role: 'assistant', text: '下午好' }]);
+  expect(rules.append(greeting, [{ role: 'user', text: '喝杯茶吧' }])).toMatchObject({ title: '喝杯茶吧', automaticTitle: null });
   expect(() => rules.create(MAX_SESSIONS)).toThrow();
 });
 

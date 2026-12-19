@@ -38,7 +38,7 @@ export type SessionRepository = {
   save(key: number, session: SessionRecord): void;
   replacement(key: number): { session_key: number } | null;
   remove(key: number): void;
-  readMessages(key: number, limit: number): { payload_json: string }[];
+  readMessages(key: number, limit: number, contextAfter?: number): { payload_json: string }[];
   insertMessages(key: number, entries: { role: string; payload: string; context: string | null }[]): void;
   resetContext(key: number): void;
   clearAllMessages(now: number): void;
@@ -166,10 +166,11 @@ export class SessionStore implements SessionPort {
     });
   }
 
-  readMessages(id = this.active().id, { limit = 200 }: { limit?: number } = {}): SessionMessage[] {
+  readMessages(id = this.active().id, { limit = 200, contextOnly = false }: { limit?: number; contextOnly?: boolean } = {}): SessionMessage[] {
     const target = this.sessionRow(id);
     if (!target) return [];
-    const rows = this.repository.readMessages(target.session_key, limit > 0 ? Math.floor(limit) : -1);
+    const rows = this.repository.readMessages(target.session_key, limit > 0 ? Math.floor(limit) : -1,
+      contextOnly ? target.context_after : undefined);
     return rows.reverse().map(row => JSON.parse(row.payload_json) as SessionMessage);
   }
 

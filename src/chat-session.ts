@@ -103,7 +103,7 @@ export function createSessionRules(host: SessionHost) {
 
   function append(session: SessionRecord, rows: readonly { role: string; text: string }[]) {
     const next = { ...session, messageCount: session.messageCount + rows.length, updatedAt: host.now() };
-    if (session.messageCount === 0 && session.automaticTitle !== null) {
+    if (session.automaticTitle != null) {
       const firstUser = rows.find(row => row.role === 'user' && row.text.trim());
       if (firstUser) {
         next.title = cleanTitle(firstUser.text.slice(0, 24)) || session.title;

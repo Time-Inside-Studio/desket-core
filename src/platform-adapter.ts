@@ -43,7 +43,7 @@ export interface SessionPort {
   switchTo(id: string): SessionRecord;
   update(id: string, patch?: SessionUpdateFields): SessionRecord;
   remove(id: string): ReturnType<SessionPort['list']>;
-  readMessages(id?: string, options?: { limit?: number }): StoredMessage[];
+  readMessages(id?: string, options?: { limit?: number; contextOnly?: boolean }): StoredMessage[];
   append(id: string, rows: StoredMessage[], options?: { contextTexts?: (string | null)[] }): void;
   historyForContext(id?: string, maxTurns?: number): unknown[];
   resetContext(id?: string): void;

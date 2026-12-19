@@ -1,6 +1,7 @@
 import { expect, test } from 'bun:test';
 import * as events from '../src/important-events';
 import * as proactive from '../src/proactive-config';
+import { createProactiveRuntime } from '../src/proactive-runtime';
 import { createReminderRuntime } from '../src/reminders-runtime';
 
 test('important event contracts parse Beijing local dates and stable occurrences', () => {
@@ -20,6 +21,24 @@ test('proactive settings preserve defaults, legacy values and state validation',
   expect(proactive.state()).toMatchObject({ unanswered: 0, lastDelivery: 0, lastResult: '尚未执行', task: null });
   expect(() => proactive.config({ minHours: 25 })).toThrow();
   expect(() => proactive.validateState({ ...proactive.state(), unanswered: -1 })).toThrow();
+});
+
+test('only newer synced user messages clear unanswered care and restart cooldown', () => {
+  const now = Date.parse('2026-12-18T12:00:00+08:00');
+  const service = createProactiveRuntime({ clock: () => now, random: () => 0, createId: () => 'owner',
+    createController: () => new AbortController(), combineSignals: first => first });
+  const data = { proactiveConfig: proactive.config({ enabled: true }),
+    proactive: proactive.state({ unanswered: 1, lastChat: 0, lastDelivery: now - 60000 }) };
+  const context = { store: { data }, cancel() {}, change: (update: (value: typeof data) => void) => update(data),
+    proactiveService: () => service, proactiveGenerate: () => '', proactiveModelReady: () => true };
+  service.noteSyncedUser(context, [{ role: 'user', time: now - 60100 }, { role: 'assistant', time: now }]);
+  expect(data.proactive.unanswered).toBe(1);
+  service.noteSyncedUser(context, [{ role: 'user', time: now + 1000 }]);
+  expect(data.proactive).toMatchObject({ unanswered: 0, lastChat: now });
+  expect(service.status(context).reason).toContain('冷却');
+  data.proactiveConfig.minHours = 1;
+  service.reschedule(context);
+  expect(data.proactive.next).toBe(now + 3600000);
 });
 
 test('reminder runtime persists delivery state through the host bridge', async () => {

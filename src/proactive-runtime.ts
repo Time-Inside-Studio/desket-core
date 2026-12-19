@@ -1,12 +1,15 @@
 import * as Events from './important-events';
 import { copy } from './snapshot-value';
 
+export const instruction = '这是一次用户已开启的主动关心机会。参考最近六轮和已提供的相关记忆，没有合适话题时只返回 [SKIP]；否则只说一句自然、不催促、不责怪用户未回复的角色对白，不虚构用户经历。';
+
 type SignalLike = { aborted: boolean };
 type ControllerLike = { signal: SignalLike; abort: () => void };
 type RuntimeOptions = {
   signal?: SignalLike;
   clock?: () => number;
   random?: () => number;
+  resumeOverdue?: boolean;
   createId: () => string;
   createController: () => ControllerLike;
   combineSignals: (...signals: SignalLike[]) => SignalLike;
@@ -16,6 +19,7 @@ function createProactiveRuntime({
   signal,
   clock = Date.now,
   random = Math.random,
+  resumeOverdue = false,
   createId,
   createController,
   combineSignals,
@@ -82,11 +86,11 @@ function createProactiveRuntime({
         data.proactive.task.status = task.status === 'sending' || task.status === 'queued' ? 'uncertain' : 'failed';
         data.proactive.lastResult = '上次任务已中断，不自动重发';
       }
-      if (!data.proactive.next || data.proactive.next < now) data.proactive.next = next(context, now);
+      if (!data.proactive.next || (!resumeOverdue && data.proactive.next < now)) data.proactive.next = next(context, now);
     });
     current.recovered = true;
   }
-  function reason(context: any, now = clock()) {
+  function reason(context: any, now = clock(), delivering = false) {
     const data = context.store.data;
     const config = data.proactiveConfig;
     const state = data.proactive;
@@ -96,7 +100,7 @@ function createProactiveRuntime({
     if (!context.proactiveGenerate || !context.proactiveModelReady?.()) return '请配置并启用聊天模型';
     if (Events.quiet(now, config.quietStart, config.quietEnd)) return '免打扰时段';
     if (state.unanswered >= config.maxUnanswered) return '连续未回复已达上限';
-    if (state.day === Events.day(now) && state.attempts >= 3) return '今日生成尝试已达上限';
+    if (!delivering && state.day === Events.day(now) && state.attempts >= 3) return '今日生成尝试已达上限';
     if (now - state.lastChat < 1800000) return '最近聊天冷却中';
     if (context.proactiveBlocked?.(config.channel)) return context.proactiveBlocked(config.channel);
     if (config.channel === 'qq' && (!context.qq?.sendReady() || !context.qq.connected)) return 'QQ 未绑定或未连接';
@@ -167,7 +171,7 @@ function createProactiveRuntime({
         JSON.stringify(context.store.data.proactiveConfig) !== JSON.stringify(config)
       )
         return;
-      const blocked = reason(context, clock());
+      const blocked = reason(context, clock(), true);
       if (blocked) {
         context.change((data: any) => {
           data.proactive.task.status = 'expired';
@@ -217,6 +221,10 @@ function createProactiveRuntime({
   }
   const service = Object.freeze({
     owner: createId(),
+    reschedule(context: any, now = clock()) {
+      cancel(context, '主动关心设置已更新');
+      context.change((data: any) => { data.proactive.next = data.proactiveConfig.enabled ? next(context, now) : 0; });
+    },
     tick(context: any, now = clock()) {
       if (!live(context)) return Promise.resolve();
       const current = entry(context);
@@ -239,6 +247,14 @@ function createProactiveRuntime({
       };
     },
     noteUser,
+    noteSyncedUser(context: any, rows: readonly { role: string; time: number }[], now = clock()) {
+      const { proactiveConfig, proactive } = context.store.data;
+      if (!proactiveConfig.enabled) return;
+      const latest = rows.reduce((time, row) => row.role === 'user' ? Math.max(time, Math.min(row.time, now)) : time, 0);
+      if (latest > Math.max(proactive.lastChat, proactive.lastDelivery) && (proactive.unanswered || now - latest < 1800000)) {
+        noteUser(context, latest);
+      }
+    },
     cancel,
     receipt,
     sendSignal: (context: any) => entry(context).abort.signal,
