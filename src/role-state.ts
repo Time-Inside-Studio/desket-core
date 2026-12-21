@@ -1,3 +1,4 @@
+import { careCheckpoint } from './portable-profile';
 import * as care from './care-policy';
 import { DEFAULT_CHAT_TOKENS, outputLimit } from './generation-limits';
 import { modelPrompts } from './model-prompts';
@@ -6,6 +7,7 @@ import { createRoleInteractions, type RoleInteractionServices, type RoleInteract
 import { createRoleSettings, type RoleSettings } from './role-settings';
 
 export interface RoleSnapshot extends RoleInteractionState {
+  careAnchor?: ReturnType<typeof careCheckpoint>;
   version: number;
   onboarded: boolean;
   settings: RoleSettings;
@@ -68,6 +70,9 @@ export function createRoleState(options: RoleStateOptions) {
       if (finite(saved[key])) state[key] = clamp(saved[key], 0, 100);
     }
     if (finite(saved.lastUpdated)) state.lastUpdated = Math.min(now, saved.lastUpdated);
+    if (saved.careAnchor) {
+      try { state.careAnchor = careCheckpoint(record(saved.careAnchor)); } catch { /* keep the local simulation */ }
+    }
     const timestamps = record(saved.interactions);
     for (const key of ['feed', 'pet', 'play', ...Object.keys(service('daily').cooldowns)]) {
       if (finite(timestamps[key])) state.interactions[key] = Math.min(now, timestamps[key]);
@@ -116,10 +121,20 @@ export function createRoleState(options: RoleStateOptions) {
     return state;
   }
 
-  function checked<Args extends unknown[]>(action: (state: RoleSnapshot, ...args: Args) => RoleInteractionResult) {
-    return (state: RoleSnapshot, ...args: Args) => service('canon').annotateLocal(action(state, ...args), { settings: state.settings, story: state.story });
+  function checked<Args extends unknown[]>(action: (state: RoleSnapshot, ...args: Args) => RoleInteractionResult, trackCare = false) {
+    return (state: RoleSnapshot, ...args: Args) => {
+      const previousSleep = state.sleepOverride;
+      const key = String(args[0]);
+      const previousAction = state.interactions[key];
+      const line = action(state, ...args);
+      if (trackCare && (state.interactions[key] !== previousAction ||
+          (previousSleep !== state.sleepOverride && ['rest', 'schedule', 'sitChat'].includes(key)))) {
+        state.careAnchor = careCheckpoint(state);
+      }
+      return service('canon').annotateLocal(line, { settings: state.settings, story: state.story });
+    };
   }
-  return { ...settings, defaults, normalize, ...interactions, interact: checked(interactions.interact), partInteract: checked(interactions.partInteract) };
+  return { ...settings, defaults, normalize, ...interactions, interact: checked(interactions.interact, true), partInteract: checked(interactions.partInteract) };
 }
 
 export function effective(state: { sceneLocation?: unknown; activity?: { until?: number } | null; [key: string]: unknown },

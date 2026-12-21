@@ -40,8 +40,38 @@ function row(kind: string, item: Fields) {
     created: number(item.created), updated: number(item.updated) };
 }
 
+// Freeze a post-action snapshot. Advancing the simulation alone keeps its sync revision stable.
+export function careCheckpoint(state: Fields) {
+  const at = number(state.at ?? state.lastUpdated, 253402214400000);
+  const entries = Object.entries(state.interactions ?? {});
+  check(entries.length <= 64);
+  const interactions = Object.fromEntries(entries.map(([key, value]) => {
+    check(/^[a-zA-Z][a-zA-Z0-9_-]{0,63}$/.test(key));
+    return [key, number(value, at)];
+  }));
+  const sleep = state.sleepOverride;
+  const mode = state.careMode ?? state.settings?.careMode;
+  check(mode === 'light' || mode === 'standard');
+  const actionId = state.actionId;
+  if (actionId != null) check(typeof actionId === 'string' && /^[a-zA-Z0-9_-]{16,64}$/.test(actionId));
+  return { ...(actionId ? { actionId } : {}), at, hunger: number(state.hunger, 100), energy: number(state.energy, 100), cleanliness: number(state.cleanliness, 100),
+    careMode: mode, interactions, sleepOverride: sleep ? { value: flag(sleep.value), until: number(sleep.until, at + 7200000) } : null };
+}
+
+export function carePatch(input: Fields, now: number, settings?: Fields) {
+  const value = portable('care', input);
+  if (value.at == null) return { ...value, lastUpdated: now, careAnchor: undefined };
+  check(value.at <= now + 300000);
+  const { hunger, energy, cleanliness, sleepOverride, interactions } = value;
+  return { hunger, energy, cleanliness, lastUpdated: Math.min(now, value.at), sleepOverride,
+    ...(settings ? { settings: { ...settings, careMode: value.careMode } } : {}),
+    interactions: Object.fromEntries(Object.entries(interactions).map(([key, time]) => [key, Math.min(now, Number(time))])),
+    careAnchor: value };
+}
+
 export function portable(kind: string, source: Fields): Fields {
   check(kinds.includes(kind) && source && typeof source === 'object');
+  if (kind === 'care' && (source.careAnchor || source.at != null)) return careCheckpoint(source.careAnchor ?? source);
   if (kind === 'care') return Object.fromEntries(['hunger', 'energy', 'cleanliness'].map(key => [key, Math.round(number(source[key], 100))]));
   if (kind === 'wardrobe') {
     const parts = source.outfitSubstates;
