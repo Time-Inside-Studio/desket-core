@@ -1,4 +1,11 @@
+import type { Memory, MemoryOrigin } from './companion-store';
+
 export type RecallMemory = {
+  origin?: MemoryOrigin;
+  expiresAt?: number;
+  supersedes?: string;
+  review?: boolean;
+  retired?: boolean;
   id: string;
   text: string;
   topics: string[];
@@ -18,6 +25,14 @@ export type RankedMemory<Memory extends RecallMemory = RecallMemory> = {
 };
 
 const concepts = {
+  study: /学习|复习|读书|考试|考研|备考|上课|作业|课程/,
+  work: /上班|工作|职场|面试|加班|同事|入职|求职/,
+  music: /听歌|音乐|乐队|演唱会|唱歌|歌单/,
+  photography: /摄影|拍照|相机|照片|镜头/,
+  travel: /旅行|旅游|出游|出行|度假/,
+  social: /称呼|叫我|名字|昵称/,
+  emotion: /心情|难过|焦虑|开心|沮丧|安慰/,
+  experience: /一起|还记得|第一次|回忆|那次/,
   coffee: /咖啡|拿铁|美式|卡布奇诺|浓缩|摩卡|\bcoffee\b|\blatte\b/,
   peanut: /花生|\bpeanuts?\b/,
   milk: /牛奶|牛乳|奶制品|乳制品|乳糖|\bmilk\b|\bdairy\b/,
@@ -48,7 +63,7 @@ function describe(value: string) {
         ? 'preference'
         : 'fact';
   const scope = other ? 'other' : qualified ? 'qualified' : 'self';
-  const specific = topics.filter((topic) => !['drink', 'food', 'sleep'].includes(topic));
+  const specific = topics.filter((topic) => ['coffee', 'milk', 'peanut', 'seafood'].includes(topic));
   const constraint = scope === 'self' && (allergy || avoid);
   return {
     topics,
@@ -137,7 +152,7 @@ export function rank<Memory extends RecallMemory>(
     .map((memory) => {
       const matches = tokenize(memory.text + ' ' + memory.topics.join(' ')).filter((term) => terms.has(term));
       const lexical = scores ? scores.get(memory.id) || 0 : matches.length;
-      const memoryAssociation = association(memory.text, query);
+      const memoryAssociation = association(memory.text + ' ' + memory.topics.join(' '), query);
       const score =
         (scores ? (3 * lexical) / (1 + lexical) : lexical) + memoryAssociation.score + 3 * Number(!!memory.pinned);
       return { m: memory, matches, lexical, association: memoryAssociation, score };
@@ -214,18 +229,57 @@ type SharedMemory = RecallMemory & {
 };
 type Link = { id: string; key: string; revision: string; subject: string; predicate: string; object: string };
 
-export function timeline<Memory extends SharedMemory>(rows: Memory[], policy: string, order: number | null) {
-  return rows.filter((row) => {
-    if (policy === 'isolated') return row.kind === 'profile' || row.pinned === true;
-    if (
-      policy === 'timeline' &&
-      Number.isInteger(order) &&
-      Number.isInteger(row.timelineOrder) &&
-      row.kind !== 'profile'
-    )
-      return row.timelineOrder! <= order!;
-    return true;
+export type MemoryScope = {
+  id?: string;
+  memoryPolicy?: string;
+  timelineId?: string;
+  timelineOrder?: number | null;
+  createdAt?: number;
+};
+
+export function visible<Memory extends RecallMemory>(rows: Memory[], session: MemoryScope = {}, now = Date.now()) {
+  if (session.memoryPolicy === 'isolated') return [];
+  const candidates = rows.filter(row => {
+    if (row.review) return false;
+    const origin = row.origin;
+    if (!origin || session.memoryPolicy === 'global' || origin.sessionId === session.id) return true;
+    if (session.timelineId && session.timelineId !== origin.timelineId) return false;
+    if (session.timelineOrder != null && origin.timelineOrder != null) return origin.timelineOrder <= session.timelineOrder;
+    return session.createdAt == null || origin.startedAt <= session.createdAt;
   });
+  const replaced = new Set(candidates.map(row => row.supersedes).filter(Boolean));
+  return candidates.filter(row => !row.retired && !replaced.has(row.id) && (row.expiresAt == null || row.expiresAt > now || row.pinned));
+}
+
+export function journalEntries(rows: Memory[], now = Date.now()) {
+  const active = new Set(visible(rows, {}, now).map(row => row.id));
+  return items(rows).map(row => {
+    let group = 'about';
+    if (row.review) group = 'review';
+    else if (!active.has(row.id)) group = 'history';
+    else if (row.kind === 'experience') group = 'together';
+    else if (row.kind === 'relationship' || row.kind === 'boundary') group = 'relationship';
+    else if (row.expiresAt) group = 'recent';
+    return { ...row, group };
+  });
+}
+
+export function journal(rows: Memory[], query = '', page = 0, now = Date.now(), section = '') {
+  const size = 50;
+  const terms = query.trim().normalize('NFKC').toLowerCase().split(/\s+/);
+  const entries = journalEntries(rows, now).filter(row => {
+    if (section && row.group !== section) return false;
+    const content = [row.text, ...row.topics, ...row.sources].join(' ').normalize('NFKC').toLowerCase();
+    return terms.every(term => content.includes(term));
+  }).sort((a,b) => b.created - a.created || b.id.localeCompare(a.id));
+  const pages = Math.max(1, Math.ceil(entries.length / size));
+  const index = Math.min(pages - 1, Math.max(0, Number.isSafeInteger(page) ? page : 0));
+  return { rows: entries.slice(index * size, (index + 1) * size), total: entries.length, pages, page: index };
+}
+
+export function timeline<Memory extends SharedMemory>(rows: Memory[], policy: string, order: number | null) {
+  return visible(rows, { memoryPolicy: policy, timelineOrder: order }).filter(row =>
+    policy !== 'timeline' || order == null || row.timelineOrder == null || row.kind === 'profile' || row.timelineOrder <= order);
 }
 
 export function createRecallFusion<Memory extends SharedMemory>(

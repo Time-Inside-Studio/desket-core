@@ -23,6 +23,9 @@ export function defaults() {
       memory: { prompt: '', provider: 'chat', baseUrl: '', model: '', enabled: false },
     },
     automaticMemory: true,
+    useMemories: true,
+    memoryNotices: true,
+    deletedIds: [] as string[],
     memories: [] as Memory[],
     forgotten: [] as string[],
     pending: [] as Fields[],
@@ -83,7 +86,23 @@ export function recover(data: CompanionData, legacyChannel?: Fields) {
   }
 }
 
+export type MemoryOrigin = {
+  sessionId: string;
+  timelineId: string;
+  timelineOrder: number | null;
+  startedAt: number;
+};
+export const memoryKinds = ['fact', 'preference', 'stage', 'experience', 'relationship', 'boundary', 'emotion', 'event'] as const;
+export type MemoryKind = typeof memoryKinds[number];
 export type Memory = {
+  origin?: MemoryOrigin;
+  kind?: MemoryKind;
+  expiresAt?: number;
+  supersedes?: string;
+  retired?: boolean;
+  review?: boolean;
+  confirmed?: boolean;
+  lastRecalledAt?: number;
   id: string;
   fingerprint: string;
   text: string;
@@ -99,9 +118,18 @@ export type MemoryData = {
   memories: Memory[];
   forgotten: string[];
   pending: unknown[];
+  deletedIds?: string[];
+  useMemories?: boolean;
+  memoryNotices?: boolean;
+  memoryConsent?: string;
   events: { enabled: boolean; memoryId?: string }[];
 };
 export type MemoryInput = {
+  origin?: MemoryOrigin;
+  kind?: string;
+  explicit?: boolean;
+  review?: boolean;
+  supersedes?: string;
   text?: unknown;
   topics?: unknown;
   importance?: unknown;
@@ -110,23 +138,54 @@ export type MemoryInput = {
 };
 export type MemoryPorts = { hash(value: string): string; randomId(): string; byteLength(value: string): number };
 
-function keys(text: string): string[] {
-  return describe(text).keys;
+// Preserve qualifiers and the actual object. Topic classes are useful for retrieval only.
+function factText(text: string) {
+  return text.normalize('NFKC').trim().replace(/^(?:我|用户)(?=爱喝|爱吃|喜欢|讨厌|不能|不喜欢)/, '').replace(/[。.!！]+$/, '')
+    .replace(/^(爱喝|喜欢喝)/, '喜欢喝').replace(/^(爱吃|喜欢吃)/, '喜欢吃');
+}
+
+export function memoryKind(text: string, hint?: string): MemoryKind {
+  if (/过敏|忌口|不要叫|别叫|不想被|不能吃|不能喝/.test(text)) return 'boundary';
+  if (hint === 'experience' || hint === 'relationship') return hint;
+  if (/我们一起|我们第一次|共同经历/.test(text)) return 'experience';
+  if (/叫我|称呼|我们的关系/.test(text)) return 'relationship';
+  if (/心情|难过|焦虑|不开心/.test(text)) return 'emotion';
+  if (/最近|正在|这周|本周|准备考试|备考/.test(text)) return 'stage';
+  if (/喜欢|爱喝|爱吃|讨厌/.test(text)) return 'preference';
+  return memoryKinds.find(kind => kind === hint) ?? 'fact';
+}
+
+// Milliseconds from the source turn. Short-lived observations remain visible in history.
+const dayMs = 86_400_000;
+const lifetimeDays: Partial<Record<MemoryKind, number>> = { emotion: 2, stage: 30, event: 7 };
+export function classify(memory: Memory, hint?: string, since = memory.created) {
+  memory.kind = memoryKind(memory.text, hint);
+  const days = lifetimeDays[memory.kind];
+  if (days) memory.expiresAt = since + days * dayMs;
+  else delete memory.expiresAt;
 }
 
 export function putMemory(data: MemoryData, input: MemoryInput, ports: MemoryPorts, now: number): Memory | null {
   const text = String(input.text || '').trim();
   if (!text || text.length > 600) throw new Error('记忆须为 1–600 字');
-  const fingerprint = ports.hash(text),
-    facts = keys(text);
-  if (data.forgotten.includes(fingerprint) || facts.some((key) => data.forgotten.includes(ports.hash('fact:' + key))))
-    return null;
-  const existing = data.memories.find(
-    (memory) =>
-      memory.fingerprint === fingerprint || (facts.length > 0 && keys(memory.text).join('|') === facts.join('|')),
-  );
+  const fingerprint = ports.hash(text);
+  const normalized = factText(text);
+  const mark = ports.hash('exact:' + normalized);
+  // Legacy broad marks still protect old profiles. A deliberate user entry can override them.
+  const blocked = [fingerprint, mark, ...describe(text).keys.map(key => ports.hash('fact:' + key))];
+  if (!input.explicit && blocked.some(key => data.forgotten.includes(key))) return null;
+  if (input.explicit) data.forgotten = data.forgotten.filter(key => key !== fingerprint && key !== mark);
+  const existing = data.memories.find(memory =>
+    !memory.retired && memory.origin?.sessionId === input.origin?.sessionId &&
+    (memory.fingerprint === fingerprint || factText(memory.text) === normalized) &&
+    !data.memories.some(row => row.supersedes === memory.id && !row.review));
   if (existing) {
     existing.mentions++;
+    if (input.explicit) {
+      existing.review = false;
+      existing.confirmed = true;
+    }
+    classify(existing, existing.kind, now);
     existing.updated = now;
     existing.pinned ||= input.pinned === true;
     existing.sources = [
@@ -139,6 +198,10 @@ export function putMemory(data: MemoryData, input: MemoryInput, ports: MemoryPor
   }
   const memory: Memory = {
     id: ports.randomId(),
+    ...(input.origin ? { origin: input.origin } : {}),
+    ...(input.explicit ? { confirmed: true } : {}),
+    ...(input.review && !input.explicit ? { review: true } : {}),
+    ...(input.supersedes ? { supersedes: input.supersedes } : {}),
     fingerprint,
     text,
     topics: Array.isArray(input.topics)
@@ -154,6 +217,7 @@ export function putMemory(data: MemoryData, input: MemoryInput, ports: MemoryPor
     updated: now,
     mentions: 0,
   };
+  classify(memory, input.kind);
   data.memories.push(memory);
   while (data.memories.length > 1000 || ports.byteLength(JSON.stringify(data.memories)) > 4 * 1024 * 1024) {
     const removable = data.memories.filter(
@@ -169,13 +233,23 @@ export function putMemory(data: MemoryData, input: MemoryInput, ports: MemoryPor
   return memory;
 }
 
-export function forget(data: MemoryData, id: string, ports: Pick<MemoryPorts, 'hash'>): true {
+export function forget(data: MemoryData, id: string, ports: Pick<MemoryPorts, 'hash'>, undo = false): true {
   const memory = data.memories.find((row) => row.id === id);
   if (!memory) throw new Error('记忆不存在');
-  const marks = [memory.fingerprint, ...keys(memory.text).map((key) => ports.hash('fact:' + key))];
+  const marks = [memory.fingerprint, ports.hash('exact:' + factText(memory.text))];
+  const deleted = new Set(data.deletedIds);
+  deleted.add(id);
+  if (deleted.size > 10000) throw new Error('删除记录已满');
+
   if (data.forgotten.length + marks.length > 10000) throw new Error('遗忘标记已满，请先导出并整理资料');
   data.forgotten = [...new Set([...data.forgotten, ...marks])];
+  if (!undo && !memory.review && memory.supersedes) {
+    const previous = data.memories.find(row => row.id === memory.supersedes);
+    if (previous) previous.retired = true;
+  }
   data.memories = data.memories.filter((row) => row.id !== id);
-  data.pending = [];
+  data.deletedIds = [...deleted];
+  data.pending = data.pending.filter(row => !memory.sources.includes((row as { id: string }).id));
+  data.events = data.events.filter(event => event.memoryId !== id || event.enabled || (event as { confirmed?: boolean }).confirmed);
   return true;
 }

@@ -1,3 +1,4 @@
+import { memoryKinds } from './companion-store';
 import { parse } from './important-events';
 
 export const kinds = ['memories', 'events', 'summaries', 'care', 'wardrobe'];
@@ -35,7 +36,25 @@ function row(kind: string, item: Fields) {
       memoryId: text(item.memoryId ?? '', 200), sourceId: text(item.sourceId ?? '', 200) };
   }
   check(text(item.text, 600).trim());
-  return { id, text: item.text, topics: strings(item.topics, 8, 40), sources: strings(item.sources, 12, 200),
+  const metadata: Fields = {};
+  if (item.origin != null) {
+    const {sessionId, timelineId, timelineOrder, startedAt} = item.origin;
+    check(timelineOrder === null || Number.isSafeInteger(timelineOrder));
+    metadata.origin = {sessionId: text(sessionId, 200), timelineId: text(timelineId, 64), timelineOrder, startedAt: number(startedAt)};
+  }
+  if (item.kind !== undefined) {
+    check(memoryKinds.includes(item.kind));
+    metadata.kind = item.kind;
+  }
+  if (item.expiresAt !== undefined) metadata.expiresAt = number(item.expiresAt);
+  if (item.supersedes !== undefined) {
+    check(item.supersedes !== id);
+    metadata.supersedes = text(item.supersedes, 200);
+  }
+  if (item.confirmed !== undefined) metadata.confirmed = flag(item.confirmed);
+  if (item.retired !== undefined) metadata.retired = flag(item.retired);
+  if (item.review !== undefined) metadata.review = flag(item.review);
+  return { id, ...metadata, text: item.text, topics: strings(item.topics, 8, 40), sources: strings(item.sources, 12, 200),
     importance: number(item.importance, 100), mentions: number(item.mentions), pinned: flag(item.pinned),
     created: number(item.created), updated: number(item.updated) };
 }
@@ -86,16 +105,33 @@ export function portable(kind: string, source: Fields): Fields {
       expressionBlush: flag(source.expressionBlush) };
   }
   check(Array.isArray(source.rows) && source.rows.length <= (kind === 'events' ? 200 : 1000));
-  const rows = source.rows.map((item: Fields) => row(kind, item));
+  const deleted = new Set<string>(kind === 'memories' ? strings(source.deletedIds ?? [], 10000, 200) : []);
+  const rows = source.rows.map((item: Fields) => row(kind, item)).filter((entry: Fields) => !entry.review && !deleted.has(entry.id));
   check(new Set(rows.map(item => item.id)).size === rows.length);
-  return { rows: rows.sort((left, right) => left.id < right.id ? -1 : left.id > right.id ? 1 : 0) };
+  return { ...(deleted.size ? { deletedIds: [...deleted].sort() } : {}), rows: rows.sort((left, right) => left.id < right.id ? -1 : left.id > right.id ? 1 : 0) };
 }
 
 export function restore(kind: string, value: Fields, data: Fields, hash: (value: string) => string) {
-  const { rows } = portable(kind, value);
+  const { rows, deletedIds = [] } = portable(kind, value);
   if (kind === 'memories') {
-    data.memories = rows.map((item: Fields) => ({ ...item, fingerprint: hash(item.text) }))
+    const deleted = new Set<string>([...(data.deletedIds ?? []), ...deletedIds]);
+    check(deleted.size <= 10000);
+    const removed = (data.memories ?? []).filter((item: Fields) => deleted.has(item.id));
+    const sources = new Set(removed.flatMap((item: Fields) => item.sources));
+    const marks = new Set<string>(data.forgotten);
+    for (const old of removed) marks.add(hash(old.text));
+    check(marks.size <= 10000);
+    const incoming = new Set(rows.map((item: Fields) => item.id));
+    const candidates = (data.memories ?? []).filter((item: Fields) => item.review && !deleted.has(item.id) && !incoming.has(item.id));
+    const memories = rows.filter((item: Fields) => !deleted.has(item.id) && (item.confirmed || !marks.has(hash(item.text))))
+      .map((item: Fields) => ({ ...item, fingerprint: hash(item.text) }))
+      .concat(candidates)
       .sort((left: Fields, right: Fields) => left.created - right.created);
+    check(memories.length <= 1000);
+    data.deletedIds = [...deleted].sort();
+    data.forgotten = [...marks];
+    data.pending = (data.pending ?? []).filter((item: Fields) => !sources.has(item.id));
+    data.memories = memories;
   } else if (kind === 'events') {
     const channels = new Map(data.events.map((item: Fields) => [item.id, item.channel]));
     data.events = rows.map((item: Fields) => ({ ...item, channel: channels.get(item.id) ?? 'desktop' }));

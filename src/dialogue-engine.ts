@@ -38,7 +38,8 @@ export interface DialoguePorts extends SessionHost {
   history(): History;
   pending(value: Pending | null): void;
   config(input: Input): Config;
-  prepareMemories?(text: string, signal: RuntimeSignal): Promise<unknown>;
+  localMemory?(user: StoredMessage, session: SessionRecord): { message: string; commit(): void } | undefined;
+  prepareMemories?(text: string, signal: RuntimeSignal, session?: SessionRecord): Promise<unknown>;
   prepareMedia?(text: string, config: Config, signal: RuntimeSignal): Promise<Prepared>;
   validateModel?(config: Config): void;
   generate(request: DialogueRequest): Promise<Generated>;
@@ -47,7 +48,7 @@ export interface DialoguePorts extends SessionHost {
   publish(user: StoredMessage, assistant: Assistant, history: History | null, event: {
     appearance: unknown; sceneMark?: { scene: string; name: string }; diagnostic?: Fields; canon?: Canon;
   }): void;
-  remember?(user: StoredMessage, assistant: Assistant, plan: unknown, extract: boolean): void;
+  remember?(user: StoredMessage, assistant: Assistant, plan: unknown, extract: boolean, session?: SessionRecord): void;
   memoryFailed?(): void;
   interrupted?(user: StoredMessage, assistant: StoredMessage): void;
   fallback?(canon: Canon): void;
@@ -117,16 +118,23 @@ export async function runDialogue(input: Input, options: DialogueOptions, ports:
   try {
     ports.pending(pending);
     const config = ports.config(input);
-    if (externalShared) Object.assign(config, { memories: [], notes: '', sessionSummary: '', timelineOrder: null, worldbook: null, collectionWorldbook: null });
-    else if (!options.story && ports.prepareMemories) config.memories = await ports.prepareMemories(text, signal);
+    const localMemory = session && !options.story && !options.hasMedia && !input.structured && session.memoryPolicy !== 'isolated'
+      ? ports.localMemory?.(user, session) : undefined;
+    if (localMemory || externalShared) Object.assign(config, { memories: [], notes: '', sessionSummary: '', timelineOrder: null, worldbook: null, collectionWorldbook: null });
+    else if (options.story || session?.memoryPolicy === 'isolated') config.memories = [];
+    else if (ports.prepareMemories) config.memories = await ports.prepareMemories(text, signal, session);
     if (cancelled()) return cancel();
     const prepared = ports.prepareMedia ? await ports.prepareMedia(text, config, signal) : { text, images: [], notice: '', localOnly: false };
     if (cancelled()) return cancel();
     let { notice, localOnly } = prepared;
+    if (localMemory) {
+      localOnly = true;
+      Object.assign(user, { localMemory: true });
+    }
     const hasImages = prepared.images.length > 0;
     const history = externalShared ? [] : ports.history();
     const response: { canon?: Canon } = {};
-    let turn: Generated | undefined;
+    let turn: Generated | undefined = localMemory ? { text: localMemory.message } : undefined;
     if (!localOnly) {
       ports.validateModel?.(config);
       if (!config.model?.trim()) throw Error('请先填写模型名称。');
@@ -179,10 +187,12 @@ export async function runDialogue(input: Input, options: DialogueOptions, ports:
     try { ports.validatePresentation(spokenText, presentation); }
     catch { presentation = ports.localPresentation(spokenText, text, next); }
     const assistant = { id: ports.newId(), time: ports.now(), role: 'assistant', text: content, spokenText, channel, presentation, ...options.story };
+    if (localMemory) Object.assign(assistant, { localMemory: true });
     if (store && session) {
       try { store.append(session.id, [user, assistant], { contextTexts: localOnly || options.story ? [null, null] : [userContext, content] }); }
       catch (error) { throw Error('聊天记录写入失败，请检查磁盘空间和资料目录权限。', { cause: error }); }
       committed = true;
+      localMemory?.commit();
     }
     ports.publish(user, assistant, store && !options.story ? next : null, {
       canon, appearance: fallback ? null : turn?.appearanceEvent,
@@ -190,7 +200,7 @@ export async function runDialogue(input: Input, options: DialogueOptions, ports:
       ...(!fallback && scene?.key && turn?.sceneMark && scene.marks?.includes(turn.sceneMark) ? { sceneMark: { scene: scene.key, name: turn.sceneMark } } : {}),
     });
     if (!options.story && !localOnly && !externalShared && session?.memoryPolicy !== 'isolated') {
-      try { ports.remember?.(user, assistant, fallback ? null : turn?.plan, !options.hasMedia && !fallback); }
+      try { ports.remember?.(user, assistant, fallback ? null : turn?.plan, !options.hasMedia && !fallback, session); }
       catch { ports.memoryFailed?.(); }
     }
     return { ok: true, canon, text: content, spokenText, id: assistant.id, notice, localOnly };

@@ -165,7 +165,7 @@ test('the portable entry runs in a bare QuickJS context with a native playback s
     context.unwrapResult(context.runtime.executePendingJobs());
     const decisionResult = context.unwrapResult(context.evalCode('decisionResult'));
     try {
-      expect(context.dump(decisionResult)).toEqual(['换好了。', 'work', 2, 1, 1, '自动关心未开启', true, '早安', 'work', 'crown']);
+      expect(context.dump(decisionResult)).toEqual(['换好了。', 'work', 2, 2, 0, '自动关心未开启', true, '早安', 'work', 'crown']);
     } finally {
       decisionResult.dispose();
     }

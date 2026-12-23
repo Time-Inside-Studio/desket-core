@@ -8,7 +8,7 @@ function fixture() {
   return { context, ports, data };
 }
 
-test('memory commands save, update, forget and clear pending', async () => {
+test('memory commands save, update, forget and preserve unrelated pending', async () => {
   const { context, ports, data } = fixture();
   await memoryCommand(context, 'memory:save', { text: '喜欢咖啡' }, ports);
   expect(data.memories).toHaveLength(1);
@@ -16,7 +16,7 @@ test('memory commands save, update, forget and clear pending', async () => {
   expect(data.forgotten).toContain('喜欢咖啡');
   await memoryCommand(context, 'memory:delete', { id: 'id' }, ports);
   expect(data.memories).toHaveLength(0);
-  expect(data.pending).toEqual([]);
+  expect(data.pending).toHaveLength(1);
   expect(data.forgotten).toContain('喜欢拿铁');
 });
 

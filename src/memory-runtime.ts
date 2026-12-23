@@ -1,13 +1,124 @@
-import { forget, putMemory, type MemoryData, type MemoryInput, type MemoryPorts } from './companion-store';
+import { classify, forget, putMemory, type MemoryOrigin, type MemoryData, type MemoryInput, type MemoryPorts } from './companion-store';
+import { visible } from './memory-recall';
 import { copy } from './snapshot-value';
 
-type Pending = { id: string; text: string; time: number };
+type Pending = { origin?: MemoryOrigin; id: string; text: string; time: number };
 type RuntimeData = Omit<MemoryData, 'pending'> & {
   pending: Pending[];
   automaticMemory: boolean;
   memoryPaused: boolean;
   routes: { memory: { enabled: boolean } };
 };
+
+type Session = { id: string; timelineId: string; timelineOrder: number | null; createdAt: number; memoryPolicy: string };
+export function origin(session?: Session): MemoryOrigin | undefined {
+  if (!session) return;
+  return { sessionId: session.id, timelineId: session.timelineId, timelineOrder: session.timelineOrder, startedAt: session.createdAt };
+}
+
+export function clearSession(data: MemoryData, id: string, ids: string[], removeSaved: boolean, ports: Pick<MemoryPorts, 'hash'>) {
+  const sources = new Set(ids);
+  data.pending = data.pending.filter(item => {
+    const row = item as Pending;
+    return row.origin?.sessionId !== id && !sources.has(row.id);
+  });
+  if (!removeSaved) return;
+  for (const memory of data.memories) {
+    if (memory.origin?.sessionId === id || (memory.sources.length && memory.sources.every(source => sources.has(source)))) {
+      forget(data, memory.id, ports);
+    }
+  }
+}
+
+// Only unambiguous, whole-message commands mutate the user's journal.
+export function memoryIntent(text: string) {
+  const value = text.trim().replace(/[。！？!?]+$/, '');
+  const add = /^(?:请|請)?(?:帮我|幫我)?[记記]住(?:[：:,，\s]+|(?=我))(.{1,600})$/.exec(value)
+    ?? /^(?:please )?remember[:：]\s*(.{1,600})$/i.exec(value);
+  if (add) return { action: 'remember', text: add[1].trim() } as const;
+  const remove = /^(?:请|請)?(?:忘掉|忘[记記]|以[后後][别別]再提)(?:[：:,，\s]+|(?=我?[刚剛]才))(.{1,600})$/.exec(value)
+    ?? /^(?:please )?forget[:：]\s*(.{1,600})$/i.exec(value);
+  if (remove) return { action: 'forget', text: remove[1].trim() } as const;
+  if (/^你[还還][记記]得我(什[么麼]|喜[欢歡]什[么麼]|的喜好)[吗嗎]?$/.test(value) || /^what do you remember about me$/i.test(value))
+    return { action: 'recall', text: value } as const;
+}
+
+// Only single-valued facts with explicit evidence can supersede a previous value.
+function attribute(text: string) {
+  if (/以前|如果|朋友|同事|假如|曾经/.test(text)) return;
+  if (/^(我|用户)?(现在|目前)?(住在|居住在|搬到)/.test(text)) return 'residence';
+  if (/^(请|以后|用户希望)?(叫我|称呼我|被叫作|被称为)/.test(text)) return 'address';
+  if (/^(我|用户)的?生日是/.test(text)) return 'birthday';
+  if (/^(我|用户)?(正在|最近|已经)?(准备考研|考研结束|考完研)/.test(text)) return 'exam';
+}
+
+function previousAttribute(data: MemoryData, text: string, source: Pending) {
+  const key = attribute(text);
+  if (!key || key !== attribute(source.text)) return;
+  const origin = source.origin;
+  const scope = origin && {
+    id: origin.sessionId, timelineId: origin.timelineId, timelineOrder: origin.timelineOrder, createdAt: origin.startedAt,
+  };
+  const previous = visible(data.memories, scope, source.time).reverse().find(row =>
+    !!row.origin === !!origin && attribute(row.text) === key);
+  return previous?.text === text ? undefined : previous;
+}
+
+export function localCommand(data: MemoryData, user: Pending, session: Session, ports: MemoryPorts, lastUserId?: string) {
+  const intent = memoryIntent(user.text);
+  if (!intent || session.memoryPolicy === 'isolated') return;
+  const rows = visible(data.memories, session, user.time);
+  if (intent.action === 'recall') {
+    if (data.useMemories === false) return { message: '已暂停使用长期记忆' };
+    const selected = rows.filter(row => !/喜[欢歡好]/.test(intent.text) || row.kind === 'preference')
+      .sort((a,b) => b.updated - a.updated).slice(0, 3);
+    return { message: selected.length ? selected.map(row => row.text).join('、') : '手记里暂时没有相关内容' };
+  }
+  if (intent.action === 'remember') {
+    const source = { ...user, text: intent.text, origin: origin(session) };
+    const previous = previousAttribute(data, intent.text, source);
+    const memory = putMemory(data, {
+      text: intent.text, origin: source.origin, sources: [user.id], explicit: true, supersedes: previous?.id,
+    }, ports, user.time);
+    return { message: '已经记在手记里了', changed: true, id: memory?.mentions === 0 ? memory.id : undefined };
+  }
+  const previous = /^我?[刚剛]才([说說]的|那句[话話])$/.test(intent.text);
+  const matching = rows.filter(row => previous ? !!lastUserId && row.sources.includes(lastUserId) : row.text === intent.text);
+  if (matching.length > 1) return { message: '找到了多条相关记忆，请在角色手记中选择' };
+  if (matching.length === 1) {
+    forget(data, matching[0].id, ports);
+    return { message: '已经从手记中忘记这件事了', changed: true };
+  }
+  if (previous && lastUserId && data.pending.some(item => (item as Pending).id === lastUserId)) {
+    data.pending = data.pending.filter(item => (item as Pending).id !== lastUserId);
+    return { message: '已从待整理消息中移除', changed: true };
+  }
+  return { message: '请在角色手记中查找并选择要忘记的内容' };
+}
+
+export function requiresReview(text: string) {
+  return /身份[证證]|[护護]照|手[机機][号號]|[电電][话話][号號][码碼]|[银銀]行卡|住址|住在|密[码碼]|病史|[确確][诊診]|[过過]敏|抑[郁鬱]|性取向|收入|月薪|[隐隱]私|私密|[亲親]密[关關][系係]/.test(text)
+    || /\b(password|passport|allerg\w*|diagnos\w*|depression|salary|phone number|home address|credit card)\b/i.test(text)
+    || /[\w.+-]+@[\w.-]+\.[a-z]{2,}|(?:\d[ -]?){10,}/i.test(text);
+}
+
+export function onlineAllowed(data: MemoryData, target: string) {
+  return !!target && data.memoryConsent === target;
+}
+
+export function settings(data: MemoryData & { automaticMemory: boolean; memoryPaused: boolean }, input: Record<string, unknown>, target = '') {
+  if (input.allowOnline === true) {
+    if (!target) throw Error('请先启用在线聊天和记忆整理模型');
+    data.memoryConsent = target;
+  } else if (input.allowOnline === false) delete data.memoryConsent;
+  if (typeof input.enabled === 'boolean') data.automaticMemory = input.enabled;
+  if (typeof input.useMemories === 'boolean') data.useMemories = input.useMemories;
+  if (typeof input.notices === 'boolean') data.memoryNotices = input.notices;
+  if (!data.automaticMemory || input.allowOnline === false) {
+    data.pending = [];
+    data.memoryPaused = false;
+  }
+}
 
 const extractionSize = 6;
 
@@ -36,7 +147,7 @@ export function recordChat(
 ): void {
   for (const memory of data.memories)
     if (used.includes(memory.id)) {
-      memory.updated = now();
+      memory.lastRecalledAt = now();
       memory.mentions++;
     }
   if (successful && data.automaticMemory && data.routes.memory.enabled) {
@@ -44,7 +155,7 @@ export function recordChat(
       data.memoryPaused = true;
       return;
     }
-    data.pending.push({ id: user.id, text: user.text, time: user.time });
+    data.pending.push({ id: user.id, text: user.text, time: user.time, ...(user.origin ? { origin: user.origin } : {}) });
   }
 }
 
@@ -56,10 +167,23 @@ export function applyExtraction<Event extends { enabled: boolean; memoryId?: str
   ports: MemoryPorts,
   now: () => number,
   makeEvent: (event: unknown, memoryId: string, sourceId: string | undefined) => Event,
-): void {
+) {
+  const changes: string[] = [];
   for (const item of result) {
-    const memory = putMemory(data, { ...item, sources: [item.sourceId], pinned: explicit }, ports, now());
-    if (memory && item.event && data.events.length < 200) {
+    const source = rows.find(row => row.id === item.sourceId);
+    if (!source || !item.text) continue;
+    const text = String(item.text);
+    const previous = previousAttribute(data, text, source);
+    const review = requiresReview(text + ' ' + source.text) || !!(previous?.pinned || previous?.confirmed);
+    const memory = putMemory(data, {
+      text, topics: item.topics, importance: item.importance, kind: item.kind, origin: source.origin,
+      sources: [source.id], pinned: explicit, explicit: explicit && !review, supersedes: previous?.id, review,
+    }, ports, now());
+    if (memory && !memory.mentions) {
+      classify(memory, item.kind, source.time);
+      changes.push(memory.id);
+    }
+    if (memory && !memory.review && item.event && data.events.length < 200) {
       try {
         const event = makeEvent(item.event, memory.id, item.sourceId);
         if (!data.events.some((old) => old.title === event.title && old.when === event.when)) data.events.push(event);
@@ -68,6 +192,7 @@ export function applyExtraction<Event extends { enabled: boolean; memoryId?: str
   }
   if (!explicit) data.pending = data.pending.filter((row) => !rows.some((source) => source.id === row.id));
   data.memoryPaused = false;
+  return changes;
 }
 
 export async function extractMemory<Config, Result>(ports: {
@@ -112,7 +237,7 @@ type CommandInput = Record<string, unknown> & { sources?: unknown[]; topics?: un
 type CommandStore = {
   data: CommandData;
   revision: number;
-  explain(query: string): Promise<Record<string, unknown>> | Record<string, unknown>;
+  explain(query: string, session?: Session): Promise<Record<string, unknown>> | Record<string, unknown>;
 };
 type CommandEngine<Signal> = {
   resume(): void;
@@ -120,7 +245,7 @@ type CommandEngine<Signal> = {
     role: unknown,
     store: CommandStore,
     query: string,
-    options: { signal?: Signal },
+    options: { signal?: Signal; session?: Session },
   ): Promise<Record<string, unknown>>;
   share(role: unknown, store: CommandStore, id: unknown, scope: unknown): void;
   link(role: unknown, store: CommandStore, input: CommandInput): void;
@@ -131,6 +256,7 @@ type CommandEngine<Signal> = {
 };
 type CommandContext<Signal, Key> = {
   store: CommandStore;
+  memorySession?(): Session;
   memoryEpoch: number;
   memoryContext: unknown;
   roleId: unknown;
@@ -148,6 +274,7 @@ type CommandContext<Signal, Key> = {
 };
 type CommandPorts<Signal, Key> = {
   owner: string;
+  consentTarget?: string;
   signal?: Signal;
   assert(input: CommandInput): void;
   live(): boolean;
@@ -187,10 +314,11 @@ export async function memoryCommand<Signal, Key>(
           throw Error('记忆或角色已改变，请刷新后重新预览。');
       };
       current();
+      const session = c.memorySession?.();
       c.memoryEngine?.resume();
       const result = c.memoryEngine
-        ? await c.memoryEngine.search(c.roleId, c.store, input.query, { signal: ports.signal })
-        : await c.store.explain(input.query);
+        ? await c.memoryEngine.search(c.roleId, c.store, input.query, { signal: ports.signal, session })
+        : await c.store.explain(input.query, session);
       current();
       return { ...result, memoryOwner: ports.owner, memoryContext, revision };
     });
@@ -218,8 +346,7 @@ export async function memoryCommand<Signal, Key>(
   if (command === 'memory:settings') {
     c.cancel('memory', 'mutation');
     c.change((data) => {
-      data.automaticMemory = input.enabled === true;
-      if (!data.automaticMemory) data.pending = [];
+      settings(data, input, ports.consentTarget);
     });
   } else if (command === 'memory:remember') {
     if (typeof input.text !== 'string' || input.text.length > 2000 || !input.text.trim())
@@ -243,19 +370,23 @@ export async function memoryCommand<Signal, Key>(
             if (data.forgotten.length >= 10000) throw Error('遗忘标记已满');
             data.forgotten.push(memory.fingerprint);
           }
+          const changed = memory.text !== input.text.trim();
+          if (changed) memory.topics = [];
           memory.text = input.text.trim();
+          memory.confirmed = true;
+          memory.review = false;
+          if (changed) classify(memory, undefined, ports.now());
           memory.fingerprint = fingerprint;
         }
         if (typeof input.pinned === 'boolean') memory.pinned = input.pinned;
         memory.updated = ports.now();
-      } else putMemory(data, { ...input, pinned: true, sources: ['manual'] }, ports.memory, ports.now());
+      } else putMemory(data, { text: input.text, explicit: true, pinned: true, sources: ['manual'] }, ports.memory, ports.now());
     });
-  } else if (command === 'memory:delete') {
+  } else if (command === 'memory:delete' || command === 'memory:undo') {
     c.cancel('memory', 'mutation');
     if (!c.store.data.memories.some((memory) => memory.id === input.id)) throw Error('记忆不存在');
-    c.memoryEngine?.forget(c.roleId, input.id);
     c.change((data) => {
-      forget(data, input.id as string, ports.memory);
+      forget(data, input.id as string, ports.memory, command === 'memory:undo');
     });
   } else if (command === 'route:cancel') c.cancel('memory');
   else if (command === 'route:save') {
