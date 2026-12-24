@@ -1,10 +1,6 @@
 <div align="center">
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="brand-kit/svg/lockup/desket-b3a-framed-dark.svg">
-  <source media="(prefers-color-scheme: light)" srcset="brand-kit/svg/lockup/desket-b3a-framed-light.svg">
-  <img src="brand-kit/svg/lockup/desket-b3a-framed-light.svg" height="64" alt="Desket">
-</picture>
+<img src="brand-kit/png/lockup-bg/desket-b3a-framed-bg-light.png" height="74" alt="Desket">
 
 # Desket Core
 

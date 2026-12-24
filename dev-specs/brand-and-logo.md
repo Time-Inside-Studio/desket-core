@@ -78,31 +78,27 @@
 
 ## 四、各平台与场景接入规范
 
-### 4.1 GitHub README 顶部 Logo（深浅色自适应）
+### 4.1 GitHub README 顶部 Logo（白底圆角背景图）
 
-各仓库 `README.md` 与 `README.en.md` 顶部统一使用 `<picture>` 标签自动适配 GitHub 深浅色主题，并在视觉上替代原有的裸单图：
+各仓库 `README.md` 与 `README.en.md` 顶部统一使用白底圆角背景锁标（`*-bg-light.png`），在浅色与深色页面中均保持高对比度与一致的品牌卡片视觉：
 
 ```html
 <div align="center">
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/logo/desket-b1-framed-dark.png">
-  <source media="(prefers-color-scheme: light)" srcset="docs/assets/logo/desket-b1-framed-light.png">
-  <img src="docs/assets/logo/desket-b1-framed-light.png" height="72" alt="Desket">
-</picture>
+<img src="docs/assets/logo/desket-b1-framed-bg-light.png" height="80" alt="Desket">
 
 </div>
 ```
 
 各仓库默认选型：
-- **`desket`**：`docs/assets/logo/desket-b1-framed-{light|dark}.png`（高度 `72px`）
-- **`desket-pocket-android` / `desket-pocket-apple`**：`docs/assets/logo/desket-pocket-b1-framed-{light|dark}.png`（高度 `72px`）
-- **`desket-core`**：`brand-kit/svg/lockup/desket-b3a-framed-{light|dark}.svg`（高度 `64px`，直接引用本仓 `brand-kit/`，不重复存放副本）
+- **`desket`**：`docs/assets/logo/desket-b1-framed-bg-light.png`（高度 `80px`）
+- **`desket-pocket-android` / `desket-pocket-apple`**：`docs/assets/logo/desket-pocket-b1-framed-bg-light.png`（高度 `80px`）
+- **`desket-core`**：`brand-kit/png/lockup-bg/desket-b3a-framed-bg-light.png`（高度 `74px`，直接引用本仓 `brand-kit/`，不重复存放副本）
 
 ### 4.2 PC 桌面端（`desket`）
 
 - **窗口标题栏 / 侧边栏品牌区**：B1 图标（`24×24`）搭配内联转曲矢量 `Desket` 文字标（`fill="currentColor"`，自动跟随界面深浅色；窄屏折叠时仅保留图标，并保持无障碍文本 `Desket`）。
-- **关于页**：采用方案 B 横置锁标规范——B1 带圆角边框图标搭配转曲矢量 `Desket` 文字标，副标题显示 `Time Inside Studio`。
+- **关于页**：采用方案 B 横置锁标规范——B1 带圆角边框图标搭配转曲矢量 `Desket` 文字标，副标题显示 `临时小组 · Time Inside Studio`。
 - **macOS 菜单栏**：使用 `tools/branding/menubar.svg`（B3a）渲染生成的 `internal/desktop/menubar.png`（`36×36` 透明底黑线模板图）。
 
 ### 4.3 Android 移动端（`desket-pocket-android`）
