@@ -1,3 +1,11 @@
+<div align="center">
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="brand-kit/svg/lockup/desket-b3a-framed-dark.svg">
+  <source media="(prefers-color-scheme: light)" srcset="brand-kit/svg/lockup/desket-b3a-framed-light.svg">
+  <img src="brand-kit/svg/lockup/desket-b3a-framed-light.svg" height="64" alt="Desket">
+</picture>
+
 # Desket Core
 
 简体中文 · [English](README.en.md)
@@ -5,6 +13,8 @@
 Desket Core（`@desket/core`）是供 Desket 桌面端与移动端共同嵌入的 TypeScript 核心库，负责角色实例生命周期、状态与养成、对话编排、记忆召回、世界书、时间线及表现协议。窗口渲染、本地持久化、网络请求、音频播放与系统凭据由各平台宿主提供。
 
 [构建与验证](#构建与验证) · [接入方式](#接入方式) · [开发说明](#开发说明) · [相关仓库](#相关仓库)
+
+</div>
 
 ## 构建与验证
 

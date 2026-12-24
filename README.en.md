@@ -1,3 +1,11 @@
+<div align="center">
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="brand-kit/svg/lockup/desket-b3a-framed-dark.svg">
+  <source media="(prefers-color-scheme: light)" srcset="brand-kit/svg/lockup/desket-b3a-framed-light.svg">
+  <img src="brand-kit/svg/lockup/desket-b3a-framed-light.svg" height="64" alt="Desket">
+</picture>
+
 # Desket Core
 
 [简体中文](README.md) · English
@@ -5,6 +13,8 @@
 Desket Core (`@desket/core`) is the shared TypeScript library embedded by Desket desktop and mobile clients. It implements character instance lifecycle, state and routine progression, dialogue orchestration, memory recall, worldbooks, story timelines, and presentation protocols. Windowing, persistence, networking, audio playback, and system credentials are supplied by each platform host.
 
 [Build and Verify](#build-and-verify) · [Integration](#integration) · [Development](#development) · [Related Repositories](#related-repositories)
+
+</div>
 
 ## Build and Verify
 

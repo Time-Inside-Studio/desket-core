@@ -18,6 +18,7 @@
 | [概念与术语表](concepts-and-glossary.md) | 统一三端全部产品概念、面向用户的标准文案、技术术语降维对照表、Tooltip 详情文案与写作约束 |
 | [面向用户的设置结构规范](settings-architecture.md) | 以用户心智模型（而非工程模块）重排全局设置与角色设置层级，附三端现状到目标结构的完整映射 |
 | [概念提示与纯图标按钮 Tooltip 规范](ui-tooltips-and-accessibility.md) | 复杂概念 Tip 图标 + Tooltip 的渐进披露规则、纯图标按钮强制 Tooltip 规则及三端组件实现标准 |
+| [品牌标识与 Logo 使用规范](brand-and-logo.md) | 统一 B1 / B3 / B3a 图标体系、Satoshi 转曲文字标规范、深浅色资产目录与三端及 README 接入标准 |
 
 ## 核心设计原则
 
