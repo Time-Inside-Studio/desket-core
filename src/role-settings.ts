@@ -32,7 +32,7 @@ function createRoleSettings({appearance,art,expressions,reset,adapter}: {appeara
   function defaultSettings(): RoleSettings {return { height: 390, cursorScale:100, outfit: appearance.defaults.outfit, pose: appearance.defaults.pose, mode: 'original', outfitSubstates:{},expression:'auto',expressionEyes:'',expressionMouth:'',expressionBlush:false,
     helmet: appearance.defaults.headwear==='helmet', headwear:appearance.defaults.headwear||'none', waist:appearance.defaults.waist||'none', shoes:false, adultMode: false, adultAuto: false, alwaysOnTop: true, walking: false, autoSleep: true, sleepStart: 0, sleepEnd: 7,
     lockPosition:false,lockSize:false,focusMode:false,clickThrough:false,toolbarAutoHide:true,startPanel:false,sceneSound:false,voiceSound:true,voiceVolume:45,
-    behaviorMode:'fixed',careMode:'light',displayId:'auto',activityArea:'screen',edgePeekMode:'upward',performanceMode:'balanced',proactive:true,sceneAutoBody:true };}
+    behaviorMode:'fixed',careMode:'light',displayId:'auto',activityArea:'screen',edgePeekMode:'horizontal',performanceMode:'balanced',proactive:true,sceneAutoBody:true };}
   function validateSettings(patch: unknown, current: RoleSettings = defaultSettings()): RoleSettings {
     const settings=copy(current); settings.mode='original'; if(!patch||typeof patch!=='object')return settings;
     const input=fields(patch);

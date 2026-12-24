@@ -5,6 +5,13 @@ const appearance={defaults:{outfit:'work',pose:'standing',headwear:'helmet',wais
 const art={poses:{standing:{bodies:{work:{},casual:{},restricted:{}},expressionEyes:{closed:{}},expressionMouths:{smile:{}}},sitting:{bodies:{casual:{}}}}};
 const expressions={happy:'happy'};
 
+test('defaults to horizontal edge peeking while preserving saved upward settings',()=>{
+  const service=createRoleSettings({appearance,art,expressions,adapter:'layered-v1'});
+  expect(service.defaultSettings().edgePeekMode).toBe('horizontal');
+  expect(service.validateSettings({edgePeekMode:'upward'}).edgePeekMode).toBe('upward');
+  expect(service.validateSettings({edgePeekMode:'invalid'}).edgePeekMode).toBe('horizontal');
+});
+
 test('validates settings, preserves valid substates and resets incompatible values',()=>{
   const service=createRoleSettings({appearance,art,expressions,adapter:'layered-v1'});
   const current=service.defaultSettings();
