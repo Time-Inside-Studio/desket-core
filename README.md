@@ -60,3 +60,7 @@ bun run check
 | [desket](https://github.com/Time-Inside-Studio/desket) | Windows 与 macOS 桌面客户端 |
 | [desket-pocket-apple](https://github.com/Time-Inside-Studio/desket-pocket-apple) | Apple 平台客户端（iPhone / iPad） |
 | [desket-pocket-android](https://github.com/Time-Inside-Studio/desket-pocket-android) | Android 客户端 |
+
+## 项目许可
+
+本项目自有代码采用 [MIT + NO CLAUDE License (MITNC-1.0)](LICENSE)。随项目提供的第三方组件及资源分别适用其各自的许可条款。

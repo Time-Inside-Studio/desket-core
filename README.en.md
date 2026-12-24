@@ -60,3 +60,7 @@ See the [Contributing Guide](docs/contributing/README.md) and [Protocol Referenc
 | [desket](https://github.com/Time-Inside-Studio/desket) | Desktop client for Windows and macOS |
 | [desket-pocket-apple](https://github.com/Time-Inside-Studio/desket-pocket-apple) | Apple client (iPhone / iPad) |
 | [desket-pocket-android](https://github.com/Time-Inside-Studio/desket-pocket-android) | Android client |
+
+## License
+
+The project’s own code is licensed under the [MIT + NO CLAUDE License (MITNC-1.0)](LICENSE). Third-party components and resources are governed by their respective licenses.
