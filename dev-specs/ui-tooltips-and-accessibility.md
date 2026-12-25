@@ -94,7 +94,7 @@
 - **高频 Tip 图标落点**：
   - 省电与流畅度各档位说明、防止立绘模糊放大、小组件刷新说明、限时陪伴说明
   - 在线聊天服务（服务地址、访问密钥、逐字显示）、对话辅助（输入补全隐私提示）、主动关心（用量与免打扰）
-  - 会话记忆范围（顺延 / 独立 / 互通）、背景资料（世界书与字数上限）、来源验证（作者指纹与签名状态）、设备同步（自动发现 / 手动地址 / 访问密钥同步范围）
+  - 会话记忆范围（顺延 / 独立 / 互通）、背景资料（世界书与字数上限）、来源验证（作者指纹与签名状态）、设备同步（自动发现 / 手动地址 / 同步内容）
 
 ### 3.3 Apple 端（`desket-pocket-ios`）
 - **组件基建**：封装 `InfoTip`（`.popover` + `.presentationCompactAdaptation(.popover)` + `.help`）与 `TooltipIconButton`（`.help` + `.accessibilityLabel` + `.accessibilityShowsLargeContentViewer` + 44×44pt 触控区）。
