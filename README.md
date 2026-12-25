@@ -4,27 +4,36 @@
 
 # Desket Core
 
-Desket 桌面端与移动端共同嵌入的 TypeScript 核心库，统一角色运行时、对话编排、记忆与表现协议
+Desket 桌面端与移动端共用的 TypeScript 核心引擎，统一「桌宠 + 角色扮演（RP）」核心规则与跨端扩展能力
 
 **简体中文** · [English](README.en.md)
 
-[![Runtime](https://img.shields.io/badge/runtime-TypeScript%20%C2%B7%20ES2022-1D1815?style=flat-square)](#接入方式)
+[![Runtime](https://img.shields.io/badge/runtime-TypeScript%20%C2%B7%20ES2022-1D1815?style=flat-square)](#架构与核心设计)
 [![Toolchain](https://img.shields.io/badge/toolchain-Bun%201.4.4-4A423C?style=flat-square)](#从源码构建)
 [![Targets](https://img.shields.io/badge/targets-Desktop%20%C2%B7%20Android%20%C2%B7%20Apple-766D66?style=flat-square)](#相关仓库)
 [![License](https://img.shields.io/badge/license-MITNC--1.0-1D1815?style=flat-square)](LICENSE)
 
-[核心能力](#核心能力) · [接入方式](#接入方式) · [从源码构建](#从源码构建) · [相关仓库](#相关仓库)
+[驱动的核心体验](#驱动的核心体验) · [架构与核心设计](#架构与核心设计) · [接入方式](#接入方式) · [从源码构建](#从源码构建) · [相关仓库](#相关仓库)
 
 </div>
 
-## 核心能力
+## 驱动的核心体验
 
-- **实例隔离的角色运行时**：进程内共享注册表，按角色绑定资源包、档案与写租约，通过任务作用域序列化状态写入并在切换或关闭时清理过期异步任务。
-- **状态、作息与外观规则**：统一管理饱腹、精力、洁净等状态推进、触摸互动、衣柜草稿预检与服装样式（子状态）求值。
-- **对话编排与多端一致的记忆体系**：封装会话元数据、本地台词、流式在线对话、关键词与预算受控的长期记忆召回、合集/个人世界书及故事时间线边界。
-- **宿主与表现协议（Host / Presentation v1）**：定义与平台解耦的 Platform Adapter 端口、RPC 请求/回执编解码，以及供原生 Player 自主采样的 Presentation IR 与 Plan。
-- **零平台耦合与多引擎可嵌入**：以 ES2022 为编译基线，窗口渲染、本地持久化、网络请求、音频播放与系统凭据完全由各端宿主注入，同时通过 Bun 与 QuickJS/WASM 嵌入测试验证。
-- **跨端品牌套件与研发规范**：本仓库同时集中维护三端通用的[品牌标识套件](brand-kit/README.md)与[跨端研发规范](dev-specs/README.md)。
+Desket Core 是整个 Desket 生态共享的业务内核，直接支撑终端用户感受到的三项核心体验：
+
+- **桌宠与角色扮演（RP）合一的统一规则**：将桌宠的养成状态、触摸反馈、衣柜换装与服装样式，与角色扮演所需的本地台词、在线对话编排、长期记忆召回、世界书及故事时间线融为同一套运行时规则。
+- **支撑低门槛同人角色包生态**：为 `.petpkg` v4 角色包、合集包与扩展包提供一致的外观求值、剧情知情边界与参考校验逻辑，使创作工具、CLI 与各端客户端表现完全一致。
+- **跨设备无感同步的数据一致性基础**：标准化会话元数据、角色状态快照、记忆条目与冲突合并边界，让电脑与手机之间的多端同步稳定可预期。
+
+## 架构与核心设计
+
+面向希望了解核心边界、低开销实现与跨端扩展能力的开发者：
+
+- **零宿主耦合，支撑各端低资源占用**：以纯 ES2022 实现领域逻辑，不绑定特定 UI 框架或重型运行时。窗口渲染、本地持久化、网络请求、音频播放与系统凭据全部抽象为 Platform Adapter 端口由宿主注入，使 PC 端（Go + Bun + 系统 WebView）与移动端（Kotlin / SwiftUI 原生宿主）都能以更低的常驻开销复用同一套内核，并通过 Bun 与 QuickJS/WASM 双重嵌入测试验证。
+- **统一的 Core 设计理念与可扩展性**：
+  - **实例隔离的角色运行时**：进程内共享注册表，按角色绑定资源包、档案与写租约，通过任务作用域序列化状态提交并在切换或关闭时清理过期异步任务。
+  - **Host & Presentation Protocol v1**：定义标准 RPC 请求/回执编解码，以及 Presentation IR / Plan 编译协议，让各端原生 Player 自主采样呼吸、眨眼、眼神、口型与帧动画。
+  - **模块化导出与跨端规范中心**：提供 16 个 TypeScript 子路径导出与单文件 IIFE 嵌入包，同时在本仓库集中维护三端通用的[品牌标识套件](brand-kit/README.md)与[跨端研发规范](dev-specs/README.md)。
 
 ## 接入方式
 

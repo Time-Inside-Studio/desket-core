@@ -4,27 +4,36 @@
 
 # Desket Core
 
-Shared TypeScript core library embedded by Desket desktop and mobile clients for runtime lifecycle, dialogue, memory, and presentation protocols
+Shared TypeScript core engine for Desket desktop and mobile, unifying desktop-pet and roleplay (RP) rules, low-overhead embedding, and cross-platform extensibility
 
 [简体中文](README.md) · **English**
 
-[![Runtime](https://img.shields.io/badge/runtime-TypeScript%20%C2%B7%20ES2022-1D1815?style=flat-square)](#integration)
+[![Runtime](https://img.shields.io/badge/runtime-TypeScript%20%C2%B7%20ES2022-1D1815?style=flat-square)](#architecture-and-core-design)
 [![Toolchain](https://img.shields.io/badge/toolchain-Bun%201.4.4-4A423C?style=flat-square)](#build-from-source)
 [![Targets](https://img.shields.io/badge/targets-Desktop%20%C2%B7%20Android%20%C2%B7%20Apple-766D66?style=flat-square)](#related-repositories)
 [![License](https://img.shields.io/badge/license-MITNC--1.0-1D1815?style=flat-square)](LICENSE)
 
-[Features](#features) · [Integration](#integration) · [Build from Source](#build-from-source) · [Related Repositories](#related-repositories)
+[What It Powers](#what-it-powers) · [Architecture and Core Design](#architecture-and-core-design) · [Integration](#integration) · [Build from Source](#build-from-source) · [Related Repositories](#related-repositories)
 
 </div>
 
-## Features
+## What It Powers
 
-- **Instance-isolated character runtime**: Shares an in-process registry across characters, binds each role to its package, profile, and write lease, serializes state commits, and cancels stale async work on role switches or shutdown.
-- **State, routine, and appearance engine**: Implements care-meter progression, touch interactions, wardrobe draft validation, and outfit substate evaluation across platforms.
-- **Dialogue orchestration & memory recall**: Standardizes session metadata, built-in lines, streaming online dialogue, budgeted memory recall, personal/collection worldbooks, and story timeline boundaries.
-- **Host & Presentation Protocol v1**: Defines platform-agnostic adapter ports, framed RPC request/receipt codecs, and Presentation IR / Plan payloads driven autonomously by native players.
-- **Zero host lock-in**: Targets ES2022 with windowing, persistence, networking, audio, and system credentials supplied by each host, verified in both Bun and QuickJS/WASM embedded runtimes.
-- **Shared brand kit & cross-platform specs**: Centralizes the official [Brand Kit](brand-kit/README.md) and [Cross-Platform Dev Specs](dev-specs/README.md) (Chinese) used across desktop and mobile clients.
+Desket Core is the shared domain kernel behind every Desket client, powering three core user experiences across desktop and mobile:
+
+- **Unified desktop-pet & roleplay (RP) rules**: Combines interactive pet state, touch responses, wardrobe switching, and outfit substates with local lines, online dialogue orchestration, budgeted memory recall, worldbooks, and story timelines in one cohesive engine.
+- **Consistent fan-made `.petpkg` v4 authoring**: Supplies deterministic appearance evaluation, spoiler/knowledge boundaries, and reference validation so authoring tools, CLIs, and every client behave identically.
+- **Reliable cross-device state continuity**: Standardizes session metadata, role snapshots, memory items, and merge semantics so desktop and mobile stay seamlessly in sync.
+
+## Architecture and Core Design
+
+For developers exploring host boundaries, resource efficiency, and extensibility:
+
+- **Zero host lock-in for low-overhead native clients**: Written in pure ES2022 with no UI framework or heavy runtime coupling. Windowing, persistence, networking, audio, and system credentials are injected via Platform Adapter ports, allowing desktop (Go + Bun + system WebView) and native mobile apps (Kotlin / SwiftUI) to share one brain at a fraction of typical cross-platform runtime overhead, verified in both Bun and QuickJS/WASM.
+- **Unified Core design & extensibility**:
+  - **Instance-isolated character runtime**: An in-process registry manages per-role package/profile bindings, write leases, serialized commits, and task scopes that cancel stale async work on role switches or shutdown.
+  - **Host & Presentation Protocol v1**: Provides framed RPC request/receipt codecs and Presentation IR / Plan compilation so each native player samples breathing, blinking, gaze, lip-sync, and frame layers autonomously.
+  - **Modular exports & shared design specs**: Exposes 16 TypeScript subpath entry points alongside a single-file IIFE bundle, and centralizes the cross-platform [Brand Kit](brand-kit/README.md) and [Cross-Platform Dev Specs](dev-specs/README.md) (Chinese).
 
 ## Integration
 
