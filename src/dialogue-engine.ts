@@ -1,3 +1,4 @@
+import { contextIntent } from './dialogue-context';
 import { normalize } from './chat-input';
 import type { SessionHost, SessionRecord } from './chat-session';
 import type { RuntimeSignal, SessionPort, StoredMessage } from './platform-adapter';
@@ -39,6 +40,7 @@ export interface DialoguePorts extends SessionHost {
   pending(value: Pending | null): void;
   config(input: Input): Config;
   localMemory?(user: StoredMessage, session: SessionRecord): { message: string; commit(): void } | undefined;
+  archive?(session: SessionRecord): import('./dialogue-context').ConversationSnapshot | undefined;
   prepareMemories?(text: string, signal: RuntimeSignal, session?: SessionRecord): Promise<unknown>;
   prepareMedia?(text: string, config: Config, signal: RuntimeSignal): Promise<Prepared>;
   validateModel?(config: Config): void;
@@ -117,22 +119,30 @@ export async function runDialogue(input: Input, options: DialogueOptions, ports:
   const active = () => streaming && !cancelled();
   try {
     ports.pending(pending);
+    const contextStarted = ports.now();
     const config = ports.config(input);
+    config.contextStarted = contextStarted;
     const localMemory = session && !options.story && !options.hasMedia && !input.structured && session.memoryPolicy !== 'isolated'
       ? ports.localMemory?.(user, session) : undefined;
+    const history = externalShared ? [] : ports.history();
+    const query = contextIntent(text,history).query;
     if (localMemory || externalShared) Object.assign(config, { memories: [], notes: '', sessionSummary: '', timelineOrder: null, worldbook: null, collectionWorldbook: null });
-    else if (options.story || session?.memoryPolicy === 'isolated') config.memories = [];
-    else if (ports.prepareMemories) config.memories = await ports.prepareMemories(text, signal, session);
-    if (cancelled()) return cancel();
-    const prepared = ports.prepareMedia ? await ports.prepareMedia(text, config, signal) : { text, images: [], notice: '', localOnly: false };
-    if (cancelled()) return cancel();
+    const canRecall = !localMemory && !externalShared && !options.story && session?.memoryPolicy !== 'isolated';
+    if (!canRecall) config.memories = [];
+    const [memoryRows, prepared, archive] = await Promise.all([
+      canRecall && ports.prepareMemories ? ports.prepareMemories(query,signal,session) : config.memories,
+      ports.prepareMedia ? ports.prepareMedia(text,config,signal) : { text, images: [], notice: '', localOnly: false },
+      canRecall && session ? ports.archive?.(session) : undefined,
+    ]);
+    if (cancelled() || (store && store.active().id !== session?.id)) return cancel();
+    config.memories = memoryRows;
+    if (archive) config.archive = archive;
     let { notice, localOnly } = prepared;
     if (localMemory) {
       localOnly = true;
       Object.assign(user, { localMemory: true });
     }
     const hasImages = prepared.images.length > 0;
-    const history = externalShared ? [] : ports.history();
     const response: { canon?: Canon } = {};
     let turn: Generated | undefined = localMemory ? { text: localMemory.message } : undefined;
     if (!localOnly) {

@@ -28,7 +28,7 @@ function prepareConfig(input: any, saved: any = {}) {
     config.timeoutMs = planningTimeout(input.timeoutMs === undefined ? saved.timeoutMs : input.timeoutMs);
   }
   if (
-    !['jev', 'chat', 'responses'].includes(config.provider) ||
+    !['jev', 'chat', 'responses', 'messages', 'interactions'].includes(config.provider) ||
     typeof config.enabled !== 'boolean' ||
     config.baseUrl.length > 500 ||
     config.model.length > 500

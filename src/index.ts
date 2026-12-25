@@ -3,6 +3,8 @@ export * as storyTimeline from './story-timeline';
 export * from './group-dialogue';
 export * as portableProfile from './portable-profile';
 export * from './dialogue-packet';
+export * from './model-providers';
+export * from './model-wire';
 export { modelPrompts, type PromptRole } from './model-prompts';
 export * from './host';
 export * from './presentation';
@@ -70,3 +72,6 @@ export * as chatAssist from './chat-assist';
 export * as memoryRecall from './memory-recall';
 export { resolve as resolvePersona } from './persona-defaults';
 export { SessionStore, type SessionRepository, type SessionProfile, type InitialSessions } from './session-store';
+
+export * from './dialogue-context';
+export type { AuthorizedContextPort } from './dialogue-tools';

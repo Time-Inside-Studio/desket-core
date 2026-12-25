@@ -189,6 +189,7 @@ function createModel({ hash, byteLength, randomUUID }: Ports) {
       budget = 2400,
       spoilers = false,
       personalBook = null,
+      timelineOrder = null,
       member = true,
     }: {
       characterId?: string;
@@ -196,6 +197,7 @@ function createModel({ hash, byteLength, randomUUID }: Ports) {
       budget?: number;
       spoilers?: boolean;
       personalBook?: unknown;
+      timelineOrder?: number | null;
       member?: boolean;
     } = {},
     revision = 'new',
@@ -245,11 +247,13 @@ function createModel({ hash, byteLength, randomUUID }: Ports) {
           ? 'personal-disabled'
           : !item.enabled
             ? 'disabled'
-            : item.always
-              ? 'always'
-              : matched.length
-                ? 'keyword'
-                : 'unmatched',
+            : Worldbook.outsideTimeline(item.timeline, timelineOrder, spoilers)
+              ? 'timeline'
+              : item.always
+                ? 'always'
+                : matched.length
+                  ? 'keyword'
+                  : 'unmatched',
       });
     }
     const { text: output, warnings } = Rules.selectRows(rows, budget);
@@ -384,8 +388,9 @@ function createModel({ hash, byteLength, randomUUID }: Ports) {
     personalBook: Worldbook.Worldbook | null,
     text: string,
     spoilers?: boolean,
+    timelineOrder: number | null = null,
   ) {
-    if (!snapshot) return Worldbook.select(personalBook, text);
+    if (!snapshot) return Worldbook.select(personalBook, text, {timelineOrder,spoilers});
     const personal = personalBook || Worldbook.empty('unknown');
     const result = preview(
       snapshot.base,
@@ -393,6 +398,7 @@ function createModel({ hash, byteLength, randomUUID }: Ports) {
       {
         characterId: personal.characterId,
         personalBook: personal,
+        timelineOrder,
         text,
         budget: personal.budget,
         member: snapshot.member,

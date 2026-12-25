@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { BODY_START, END_MARKER, HEAD_START } from '../src/dialogue-packet';
+import { BODY_START, END_MARKER, HEAD_START, PacketStreamParser, finalizePacket, inlineProtocolInstruction, inspectPacketFormat, packetViolationMessage } from '../src/dialogue-packet';
 import { createDialogueDecoder } from '../src/dialogue-result';
 
 const mood = {
@@ -77,4 +77,63 @@ test('rejects unfinished structured replies and blank dialogue segments', () => 
   expect(decode(JSON.stringify({ segments: [{ text: 'text' }] }), { mood })).toMatchObject({
     text: 'text', presentation: null, diagnostic: { reason: 'invalid-expression' },
   });
+});
+
+test('inlineProtocolInstruction states hard anchors and a complete 1-shot example', () => {
+  const prompt = inlineProtocolInstruction({ moodTable: [{ id: 'amused', when: '开心' }] });
+  expect(prompt).toContain(`第一个字符必须是 ${HEAD_START}`);
+  expect(prompt).toContain(`最后一个字符必须是 ${END_MARKER}`);
+  expect(prompt).toContain('完整示例');
+  expect(prompt).toContain('[m:amused]');
+});
+
+test('only an explicit stop can close an otherwise complete dialogue-only packet', () => {
+  const head = { mood: 'neutral', intent: 'respond', happiness: 1, desktopAction: 'none', appearance: null };
+  const start = (fields = {}) => HEAD_START + JSON.stringify({ ...head, ...fields }) + BODY_START;
+  const text = start() + '[m:neutral]我在。';
+  expect(finalizePacket(text, 'stop')).toMatchObject({
+    content: text + END_MARKER, recoveredEnd: true, format: { violation: 'missing_end_marker' },
+  });
+  for (const finish of ['length', 'content_filter', 'other', '']) {
+    expect(finalizePacket(text, finish)).toMatchObject({ content: text, recoveredEnd: false });
+  }
+  for (const content of [
+    '我在。', text + END_MARKER, text + END_MARKER + '。', text + BODY_START, text + HEAD_START,
+    start() + '[m:neutral]', text + '[m:neu', text + '[a:0]', text + '```', HEAD_START + '{' + BODY_START + '正文',
+    start({ appearance: { outfit: 'suit' } }) + '好了。', start({ desktopAction: 'hug' }) + '好。',
+    start({ sceneMark: 'window' }) + '好。', start({ intent: 'accept' }) + '好。',
+  ]) expect(finalizePacket(content, 'stop')).toMatchObject({ content, recoveredEnd: false });
+  for (let length = 1; length < END_MARKER.length; length++) {
+    const partial = text + END_MARKER.slice(0, length);
+    expect(finalizePacket(partial, 'stop').recoveredEnd).toBe(false);
+    const parser = new PacketStreamParser();
+    const streamed = [...partial].map(char => parser.push(char)).join('');
+    expect(streamed + parser.finish().tail).toBe('我在。');
+  }
+});
+
+test('inspectPacketFormat strictly classifies packet framing violations', () => {
+  expect(inspectPacketFormat(`${HEAD_START}\n{"mood":"happy"}\n${BODY_START}\n你好${END_MARKER}`)).toMatchObject({
+    hasMarker: true, valid: true, violation: null,
+  });
+  expect(inspectPacketFormat('普通纯文本回复')).toMatchObject({
+    hasMarker: false, valid: true, violation: null,
+  });
+  expect(inspectPacketFormat(`\`\`\`\n${HEAD_START}\n{"mood":"happy"}\n${BODY_START}\n你好${END_MARKER}\n\`\`\``)).toMatchObject({
+    valid: false, wrappedInFence: true, violation: 'wrapped_in_fence',
+  });
+  expect(inspectPacketFormat(`好的\n${HEAD_START}\n{"mood":"happy"}\n${BODY_START}\n你好${END_MARKER}`)).toMatchObject({
+    valid: false, startsWithHead: false, violation: 'missing_head_start',
+  });
+  expect(inspectPacketFormat(`${HEAD_START}\n{"mood":"happy"}\n你好${END_MARKER}`)).toMatchObject({
+    valid: false, hasBodyStart: false, violation: 'missing_body_start',
+  });
+  expect(inspectPacketFormat(`${HEAD_START}\n{"mood":"happy"}\n${BODY_START}\n你好`)).toMatchObject({
+    valid: false, hasEndMarker: false, violation: 'missing_end_marker',
+  });
+  expect(inspectPacketFormat(`${HEAD_START}\n{"mood":"happy"}\n${BODY_START}\n你好${END_MARKER}。`)).toMatchObject({
+    valid: false, hasEndMarker: true, endsWithEnd: false, violation: 'trailing_after_end',
+  });
+  expect(packetViolationMessage('missing_end_marker')).toContain('中断');
+  expect(packetViolationMessage('wrapped_in_fence')).toContain('代码块');
 });

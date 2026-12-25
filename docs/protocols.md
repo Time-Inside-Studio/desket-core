@@ -133,3 +133,7 @@ Player 自主管理呼吸、眨眼、口型、注视、插值和绘制。眨眼�
 ## 回执
 
 `PresentationReceipts` 和 `isPresentationReceipt` 定义三类回执。`action` 按 `token` 确认可见阶段达到目标时长；`preparation` 和 `presentation` 通过 `token`、`ok`、`message` 确认资源准备和切换上屏。桌面 Host 额外携带窗口 ID 路由至对应实例。对白上屏沿用 `id`、`version` 和 `emotion`，静默反应按令牌确认。`activity` 管理可见阶段计时，`resync` 负责恢复场景基准和活动状态。
+
+## 单角色对话检索
+
+上下文预算、工具批次、兼容性和预留的平台授权端口见[上下文与只读查询](../dev-specs/dialogue-context.md)。

@@ -4,6 +4,7 @@ const END_MARKER = '<<<DESKET:END>>>';
 const MAX_HEAD_CHARS = 4096;
 
 type InstructionOptions = {
+  separateAppearance?: boolean;
   moodTable?: Array<{ id: string; when?: string; avoid?: string }>;
   appearanceContext?: {
     outfit?: unknown;
@@ -15,12 +16,8 @@ type InstructionOptions = {
   } | null;
 };
 
-function inlineProtocolInstruction({ moodTable = [], appearanceContext = null }: InstructionOptions = {}) {
-  const moodList = moodTable.map((row) => ({ id: row.id, when: row.when, ...(row.avoid ? { avoid: row.avoid } : {}) }));
-  const headSchema = appearanceContext
-    ? '{"mood":"neutral","intent":"respond","happiness":0,"desktopAction":"none","appearance":null}'
-    : '{"mood":"neutral","intent":"respond","happiness":0,"desktopAction":"none"}';
-  const appearanceHint = appearanceContext
+export function inlineAppearanceHint(appearanceContext: InstructionOptions['appearanceContext']) {
+  return appearanceContext
     ? '\n外观变更规则（仅在用户明确请求且角色同意时填写，否则填 null）：' +
       JSON.stringify({
         current: {
@@ -33,16 +30,145 @@ function inlineProtocolInstruction({ moodTable = [], appearanceContext = null }:
         allowedSubstates: (appearanceContext.substateCandidates || []).map((s) => s.id),
       })
     : '';
+}
+
+export const packetReminder = [
+  '历史消息只保留了台词。本轮必须输出完整数据包，即使只回复一个字也要另起一行写完最后的结束标记。',
+  HEAD_START,
+  '单行 HEAD JSON',
+  BODY_START,
+  '角色台词',
+  END_MARKER,
+].join('\n');
+
+function inlineProtocolInstruction({ moodTable = [], appearanceContext = null, separateAppearance = false }: InstructionOptions = {}) {
+  const moodList = moodTable.map((row) => ({ id: row.id, when: row.when, ...(row.avoid ? { avoid: row.avoid } : {}) }));
+  const sampleMood = moodTable[0]?.id || 'neutral';
+  const headSchema = appearanceContext
+    ? '{"mood":"neutral","intent":"respond","happiness":0,"desktopAction":"none","appearance":null}'
+    : '{"mood":"neutral","intent":"respond","happiness":0,"desktopAction":"none"}';
+  const sampleHead = appearanceContext
+    ? JSON.stringify({ mood: sampleMood, intent: 'respond', happiness: 1, desktopAction: 'none', appearance: null })
+    : JSON.stringify({ mood: sampleMood, intent: 'respond', happiness: 1, desktopAction: 'none' });
+  const appearanceHint = separateAppearance ? '' : inlineAppearanceHint(appearanceContext);
   return [
-    '流式数据包输出格式（严格遵守，不要用 markdown 代码块包裹）：',
+    '流式数据包输出格式（必须严格遵守，缺一不可）：',
     `${HEAD_START}`,
     headSchema,
     `${BODY_START}`,
     '[m:表情ID]角色台词正文……（若中途情绪明显转折，可在新句前插入 [m:新表情ID]；若有外观动作完成时机，可插入 [a:0]）',
     `${END_MARKER}`,
-    '约束：HEAD 必须是单行合法 JSON；mood 与 [m:...] 只能从以下可选表情 ID 中选取：' + JSON.stringify(moodList),
-    'happiness 为 0~3 整数（0平静、1轻微开心、2开心、3明显开心）；desktopAction 仅 "none" 或 "hug"。' + appearanceHint,
+    '硬性格式要求：',
+    `1. 回复的第一个字符必须是 ${HEAD_START}，最后一个字符必须是 ${END_MARKER}，输出完 ${END_MARKER} 后立即结束。`,
+    `2. ${HEAD_START} 之前与 ${END_MARKER} 之后禁止出现任何解释、前言、空行、标点或 Markdown 代码块（如 \`\`\`）。`,
+    `3. 绝对不可省略 ${HEAD_START}、${BODY_START} 或 ${END_MARKER}，三段标记必须完整闭合。`,
+    '4. HEAD 必须是单行合法 JSON；mood 与 [m:...] 只能从以下可选表情 ID 中选取：' + JSON.stringify(moodList),
+    '5. happiness 为 0~3 整数（0平静、1轻微开心、2开心、3明显开心）；desktopAction 仅 "none" 或 "hug"。' + appearanceHint,
+    '完整示例（仅示范结构，不要照抄台词）：',
+    `${HEAD_START}`,
+    sampleHead,
+    `${BODY_START}`,
+    `[m:${sampleMood}]知道了，这就过去。`,
+    `${END_MARKER}`,
   ].join('\n');
+}
+
+type PacketFormatViolation =
+  | 'wrapped_in_fence'
+  | 'missing_head_start'
+  | 'missing_body_start'
+  | 'missing_end_marker'
+  | 'trailing_after_end';
+
+type PacketFormatCheck = {
+  hasMarker: boolean;
+  startsWithHead: boolean;
+  hasBodyStart: boolean;
+  hasEndMarker: boolean;
+  endsWithEnd: boolean;
+  wrappedInFence: boolean;
+  valid: boolean;
+  violation: PacketFormatViolation | null;
+};
+
+function inspectPacketFormat(content: unknown): PacketFormatCheck {
+  const text = String(content ?? '').trim();
+  const hasMarker = text.includes('<<<DESKET:');
+  const startsWithHead = text.startsWith(HEAD_START);
+  const hasBodyStart = text.includes(BODY_START);
+  const hasEndMarker = text.includes(END_MARKER);
+  const endsWithEnd = text.endsWith(END_MARKER);
+  const wrappedInFence = hasMarker && (/^```[\s\S]*<<<DESKET:/.test(text) || /<<<DESKET:[\s\S]*```$/.test(text));
+  if (!hasMarker) {
+    return {
+      hasMarker: false,
+      startsWithHead: false,
+      hasBodyStart: false,
+      hasEndMarker: false,
+      endsWithEnd: false,
+      wrappedInFence: false,
+      valid: true,
+      violation: null,
+    };
+  }
+  const violation: PacketFormatViolation | null = wrappedInFence
+    ? 'wrapped_in_fence'
+    : !startsWithHead
+      ? 'missing_head_start'
+      : !hasBodyStart
+        ? 'missing_body_start'
+        : !hasEndMarker
+          ? 'missing_end_marker'
+          : !endsWithEnd
+            ? 'trailing_after_end'
+            : null;
+  return {
+    hasMarker,
+    startsWithHead,
+    hasBodyStart,
+    hasEndMarker,
+    endsWithEnd,
+    wrappedInFence,
+    valid: violation === null,
+    violation,
+  };
+}
+
+// Keep standalone decoding strict. Only the request boundary has the provider's finish reason.
+export function finalizePacket(text: string, finish: string) {
+  const format = inspectPacketFormat(text);
+  const unchanged = { content: text, format, recoveredEnd: false };
+  if (finish !== 'stop' || format.violation !== 'missing_end_marker') return unchanged;
+
+  const bodyAt = text.indexOf(BODY_START);
+  const raw = text.slice(HEAD_START.length, bodyAt).trim();
+  if (raw.length > MAX_HEAD_CHARS || !raw.startsWith('{') || !raw.endsWith('}') || /[\r\n]|<<<|>>>/.test(raw)) return unchanged;
+  const head = parseHeadJson(raw);
+  if (!head || typeof head.mood !== 'string' || !head.mood.trim()) return unchanged;
+  // Never infer completion of an action, a scene transition or an extension we don't know.
+  if (Object.keys(head).some(key => !['mood', 'intent', 'happiness', 'desktopAction', 'appearance'].includes(key)) ||
+      (head.intent !== undefined && head.intent !== 'respond') || head.appearance != null ||
+      (head.desktopAction !== undefined && head.desktopAction !== 'none') ||
+      (head.happiness !== undefined && (typeof head.happiness !== 'number' || ![0, 1, 2, 3].includes(head.happiness)))) return unchanged;
+
+  const body = text.slice(bodyAt + BODY_START.length).replace(/\[m:[a-zA-Z0-9_-]{1,32}\]/g, '').trim();
+  if (!body || /<<<|>>>|DESKET:|<+$|```|\[(?:a|m):|\[(?:a|m)?$/i.test(body)) return unchanged;
+  return { content: text + END_MARKER, format, recoveredEnd: true };
+}
+
+function packetViolationMessage(violation: PacketFormatViolation | null): string {
+  switch (violation) {
+    case 'wrapped_in_fence':
+      return '模型回复包含多余代码块标记，未按协议格式输出，请重新发送';
+    case 'missing_head_start':
+    case 'missing_body_start':
+      return '模型回复格式不规范，缺少协议头或正文标记，请重新发送';
+    case 'trailing_after_end':
+      return '模型回复在结束标记后包含多余内容，请重新发送';
+    case 'missing_end_marker':
+    default:
+      return '模型回复中断，未完整输出结束标记，请重新发送';
+  }
 }
 
 function parseHeadJson(raw: string): Record<string, unknown> | null {
@@ -166,7 +292,9 @@ class PacketStreamParser {
         this.buf = this.buf.slice(emitLen);
         break;
       } else {
-        out += this._consumeTags(this.buf, true);
+        // A split end marker still buffered at EOF must never reach the visible draft.
+        const end = this.buf.length - this._partialMarkerTail(this.buf, END_MARKER);
+        out += this._consumeTags(this.buf.slice(0, end), true);
         this.buf = '';
         break;
       }
@@ -313,6 +441,10 @@ export {
   BODY_START,
   END_MARKER,
   inlineProtocolInstruction,
+  inspectPacketFormat,
+  packetViolationMessage,
   PacketStreamParser,
   decodePacket,
+  type PacketFormatCheck,
+  type PacketFormatViolation,
 };

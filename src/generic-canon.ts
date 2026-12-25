@@ -1,3 +1,4 @@
+import { tokens as terms } from './memory-recall';
 import { createFacts } from './generic-facts';
 import { copy } from './snapshot-value';
 type Row = { id: string; actor: string; zhHans?: string; ja?: string; text?: string; sourceIds?: string[] };
@@ -13,7 +14,13 @@ type Rule = {
 };
 type Story = { unlockedGroups?: unknown; drunk?: boolean };
 type Appearance = { outfit?: string; pose?: string; adultMode?: boolean };
-type CanonInput = Appearance & { settings?: Appearance; scene?: string; story?: Story; text?: unknown };
+type CanonInput = Appearance & {
+  relevantOnly?: boolean;
+  settings?: Appearance;
+  scene?: string;
+  story?: Story;
+  text?: unknown;
+};
 function create(pack: { manifest: any; read: (name: string) => any }, { hash }: { hash: (value: string) => string }) {
   const manifest = copy(pack.manifest),
     cache = new Map();
@@ -152,7 +159,7 @@ function create(pack: { manifest: any; read: (name: string) => any }, { hash }: 
       .slice(0, Math.min(10, Math.max(0, limit)))
       .map((v) => v.row);
   }
-  function profileSummary(input = {}) {
+  function profileSummary(input: CanonInput = {}) {
     const context = normalizeContext(input),
       profileRules = [...profile.styleRules, ...profile.worldview]
         .filter((rule) => factAllowed(rule, context))
@@ -164,7 +171,9 @@ function create(pack: { manifest: any; read: (name: string) => any }, { hash }: 
       profile.identity?.summary,
       relationship.instruction,
       ...profileRules,
-      ...(facts.facts || []).filter((fact) => factAllowed(fact, context)).map((fact) => fact.text),
+      ...(input.relevantOnly ? [] : facts.facts || [])
+        .filter((fact) => factAllowed(fact, context))
+        .map((fact) => fact.text),
     ])
       if (typeof line === 'string' && line && used + line.length + 1 <= 7000) {
         lines.push(line);
@@ -172,24 +181,67 @@ function create(pack: { manifest: any; read: (name: string) => any }, { hash }: 
       }
     return lines.join('\n');
   }
-  function evidence(input = {}, limit = 8, maxChars = 2800) {
-    const samples = retrieve(input, limit);
-    return {
-      samples,
-      text: samples
-        .map((row) => '[' + row.id + '] ' + clean(row.zhHans || row.text))
-        .join('\n')
-        .slice(0, maxChars),
+  // Index once per pack. Recheck visibility for each query and story state.
+  function index<T>(items: T[], content: (item: T) => string) {
+    const postings = new Map<string, T[]>();
+    for (const item of items)
+      for (const term of terms(content(item))) {
+        const list = postings.get(term) || [];
+        list.push(item);
+        postings.set(term, list);
+      }
+    return (text: string, permitted: (item: T) => boolean) => {
+      const scores = new Map<T, number>();
+      for (const term of terms(text))
+        for (const item of postings.get(term) || []) {
+          scores.set(item, (scores.get(item) || 0) + 1);
+        }
+      return [...scores]
+        .filter(([item]) => permitted(item))
+        .sort((a, b) => b[1] - a[1])
+        .map(([item]) => item);
     };
   }
+  const searchLines = index(rows, (row) => row.zhHans || row.text || '');
+  const searchFacts = index(facts.facts || [], (fact) => fact.text || '');
+  function evidence(input: CanonInput = {}, limit = 8, maxChars = 2800) {
+    const c = normalizeContext(input);
+    const ranked = input.relevantOnly
+      ? searchLines(String(c.text || ''), (row) => allowed(row, c))
+      : retrieve(input, limit);
+    const samples: Row[] = [];
+    const lines: string[] = [];
+    for (const row of ranked) {
+      if (samples.length >= limit) break;
+      const line = '[' + row.id + '] ' + clean(row.zhHans || row.text);
+      if (line.length + 1 > maxChars) continue;
+      samples.push(row);
+      lines.push(line);
+      maxChars -= line.length + 1;
+    }
+    return { samples, text: lines.join('\n') };
+  }
   function buildContext(input: CanonInput = {}, limit = 8) {
-    const found = evidence(input, limit);
+    const c = normalizeContext(input);
+    const exact = input.relevantOnly ? (Facts.query(c).facts as Rule[]) : [];
+    const relevant = input.relevantOnly ? searchFacts(String(c.text || ''), (fact) => factAllowed(fact, c)) : [];
+    const factSamples = [...new Set([...exact, ...relevant])]
+      .filter((fact) => fact.text && factAllowed(fact, c))
+      .slice(0, Math.min(3, limit));
+    const found = evidence(input, limit - factSamples.length);
+    const voice = (profile.sampleSourceIds as string[])
+      .map((id) => byId.get(id))
+      .filter((row): row is Row => !!row && allowed(row, c))
+      .slice(0, 2)
+      .map((row) => clean(row.zhHans || row.text).slice(0, 100))
+      .filter(Boolean);
     return {
       summary: profileSummary(input),
-      evidence: found.text,
+      voice: voice.length ? '语感示例（仅参考口吻，不作为本轮事实）：' + JSON.stringify(voice) : '',
+      evidence: [...factSamples.map((fact) => '事实：' + fact.text), found.text].filter(Boolean).join('\n'),
       samples: found.samples,
-      factSamples: [],
-      sourceIds: found.samples.map((r) => r.id),
+      factSamples,
+      sourceIds: [...new Set([...factSamples.flatMap((f) => f.sourceIds || []), ...found.samples.map((r) => r.id)])],
       story: normalizeStory(input.story),
       error: '',
     };
