@@ -1,5 +1,82 @@
 type Data = Record<string, any>;
 
+export type GroupBeat = {
+  speaker: string;
+  text: string;
+  action?: string;
+  motion?: 'none' | 'nod' | 'bounce' | 'eat';
+  mode?: 'normal' | 'interrupt' | 'reaction';
+  replyTo?: number;
+  stageMark?: string;
+  pauseMs?: number;
+  typingMs?: number;
+  interruptible?: boolean;
+};
+
+export type GroupRound = {
+  beats: GroupBeat[];
+  continue: boolean;
+};
+
+const groupModes = new Set(['normal', 'interrupt', 'reaction']);
+const groupMotions = new Set(['none', 'nod', 'bounce', 'eat']);
+
+function parseGroupText(value: unknown) {
+  if (typeof value !== 'string' || !value.trim()) throw Error('共同聊天没有返回可用正文');
+  const clean = value.trim();
+  try {
+    return JSON.parse(clean) as Data;
+  } catch {
+    throw Error('共同聊天回复格式不完整');
+  }
+}
+
+export function decodeGroupRound(value: unknown, participantIds: string[], maxBeats = 6): GroupRound {
+  if (!Array.isArray(participantIds) || participantIds.length < 1 || participantIds.length > 8)
+    throw Error('共同聊天参与者无效');
+  const allowed = new Set(participantIds);
+  const payload = typeof value === 'string' ? parseGroupText(value) : value as Data;
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) throw Error('共同聊天回复格式无效');
+  const legacy = !Array.isArray(payload.beats) && Array.isArray(payload.turns);
+  const source = Array.isArray(payload.beats) ? payload.beats : legacy ? payload.turns : null;
+  if (!source?.length || source.length > maxBeats) throw Error('共同聊天发言数量无效');
+  if (legacy && (source.length !== participantIds.length || source.some((item: Data, index: number) => item?.speaker !== participantIds[index])))
+    throw Error(source.length !== participantIds.length ? '共同聊天角色数量不完整' : '共同聊天发言顺序无效');
+  const beats = source.map((item: Data, index: number) => {
+    if (!item || typeof item !== 'object' || !allowed.has(item.speaker)) throw Error('共同聊天发言人无效');
+    if ([item.text, item.action].some(value => value !== undefined && typeof value !== 'string')) throw Error('共同聊天台词或动作无效');
+    if (item.interruptible !== undefined && typeof item.interruptible !== 'boolean') throw Error('共同聊天打断设置无效');
+    const text = typeof item.text === 'string' ? item.text.trim() : '';
+    const action = typeof item.action === 'string' ? item.action.trim() : '';
+    if (!text && !action) throw Error('共同聊天没有台词或动作');
+    if (text.length > 120 || action.length > 120) throw Error('共同聊天台词或动作过长');
+    const motion = item.motion === undefined ? 'none' : item.motion;
+    if (!groupMotions.has(motion)) throw Error('共同聊天动作无效');
+    const mode = item.mode === undefined ? 'normal' : item.mode;
+    if (!groupModes.has(mode)) throw Error('共同聊天插话类型无效');
+    if (item.replyTo !== undefined && (!Number.isInteger(item.replyTo) || item.replyTo < 0 || item.replyTo >= index))
+      throw Error('共同聊天引用无效');
+    const stageMark = item.stageMark === undefined ? undefined : String(item.stageMark);
+    if (stageMark !== undefined && (stageMark.length === 0 || stageMark.length > 80)) throw Error('共同聊天走位无效');
+    const pauseMs = item.pauseMs === undefined ? 0 : item.pauseMs;
+    const typingMs = item.typingMs === undefined ? 0 : item.typingMs;
+    if (!Number.isInteger(pauseMs) || pauseMs < 0 || pauseMs > 8000 || !Number.isInteger(typingMs) || typingMs < 0 || typingMs > 12000) throw Error('共同聊天节拍时间无效');
+    return {
+      speaker: item.speaker,
+      text,
+      ...(action ? { action } : {}),
+      motion,
+      mode,
+      ...(item.replyTo === undefined ? {} : { replyTo: item.replyTo }),
+      ...(stageMark ? { stageMark } : {}),
+      ...(pauseMs ? { pauseMs } : {}),
+      ...(typingMs ? { typingMs } : {}),
+      ...(item.interruptible === undefined ? {} : { interruptible: item.interruptible === true }),
+    } as GroupBeat;
+  });
+  return { beats, continue: payload.continue === true };
+}
+
 export function groupRecord(input: Data) {
   function field(value: unknown, limit: number) {
     if (typeof value !== 'string' || !value.trim() || value.length > limit || value.includes(String.fromCharCode(0)))

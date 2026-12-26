@@ -1,5 +1,6 @@
 import { contextIntent } from './dialogue-context';
 import { normalize } from './chat-input';
+import { matchingPlan, sceneCue, type DialogueBeat, type SceneCapabilities } from './dialogue-plan';
 import type { SessionHost, SessionRecord } from './chat-session';
 import type { RuntimeSignal, SessionPort, StoredMessage } from './platform-adapter';
 
@@ -12,13 +13,35 @@ type Pending = Omit<StoredMessage, 'role'> & {
   channel: string; dialogue?: string; action?: string; draft?: string; draftBroadcast?: number;
   modelAttempt?: Attempt; phase?: string; phaseStarted?: number;
 };
-type Assistant = StoredMessage & { channel: string; spokenText: string; presentation: unknown };
+type Delivery = DialogueBeat & { before?: DialogueBeat[]; after?: DialogueBeat[] };
+type Assistant = StoredMessage & { channel: string; spokenText: string; presentation: unknown; delivery?: Delivery };
+type ReplyEvent = { appearance: unknown; diagnostic?: Fields; canon?: Canon; followup: boolean; sceneMark?: { scene: string; name: string } };
 type Config = Fields & { model?: string; baseUrl?: string; memories?: unknown };
 type Prepared = { text: string; images: unknown[]; notice: string; localOnly: boolean };
 type Generated = {
   text: string; plan?: unknown; presentation?: unknown; diagnostic?: Fields; appearanceEvent?: unknown;
   sceneMark?: string; appearanceNotice?: string; textNotice?: string;
+  dialoguePlan?: unknown; sceneAction?: string; sceneChange?: string;
 };
+
+function messages(beats: DialogueBeat[]) {
+  const parts: Delivery[] = [];
+  let before: DialogueBeat[] = [];
+  for (const beat of beats) {
+    if (!beat.text) { before.push(beat); continue; }
+    parts.push({ ...beat, ...(before.length ? { before } : {}) });
+    before = [];
+  }
+  if (before.length) parts[parts.length - 1].after = before;
+  return parts;
+}
+
+function slicePresentation(presentation: unknown, start: number, end: number) {
+  if (!Array.isArray(presentation)) return null;
+  return presentation.filter(segment => segment.end > start && segment.start < end).map(segment => ({
+    ...segment, start: Math.max(0, segment.start - start), end: Math.min(end, segment.end) - start,
+  }));
+}
 
 export interface DialogueRequest {
   config: Config;
@@ -47,9 +70,9 @@ export interface DialoguePorts extends SessionHost {
   generate(request: DialogueRequest): Promise<Generated>;
   validatePresentation(text: string, presentation: unknown): void;
   localPresentation(text: string, input: string, history: History): unknown;
-  publish(user: StoredMessage, assistant: Assistant, history: History | null, event: {
-    appearance: unknown; sceneMark?: { scene: string; name: string }; diagnostic?: Fields; canon?: Canon;
-  }): void;
+  publish(user: StoredMessage, assistant: Assistant, history: History | null, event: ReplyEvent): void;
+  beforeFirst?(delivery: Delivery): Promise<boolean>;
+  publishBatch?(user: StoredMessage, assistants: Assistant[], history: History | null, event: ReplyEvent): void;
   remember?(user: StoredMessage, assistant: Assistant, plan: unknown, extract: boolean, session?: SessionRecord): void;
   memoryFailed?(): void;
   interrupted?(user: StoredMessage, assistant: StoredMessage): void;
@@ -63,7 +86,7 @@ export interface DialogueOptions {
   time?: number;
   externalShared?: boolean;
   hasMedia?: boolean;
-  scene?: { key?: string; marks?: string[] };
+  scene?: SceneCapabilities & { key?: string };
   canonVersion?: unknown;
   story?: { storyKey: string; storyLabel: string };
 }
@@ -110,7 +133,8 @@ export async function runDialogue(input: Input, options: DialogueOptions, ports:
   if (cancelled()) return cancellation;
   const store = externalShared ? null : ports.sessions();
   const session = store?.active();
-  const user = { id: options.id || ports.newId(), time: options.time || ports.now(), channel, text, role: 'user', ...options.story,
+  const turnId = ports.newId();
+  const user = { id: options.id || ports.newId(), turnId, sequence: 0, time: options.time || ports.now(), channel, text, role: 'user', ...options.story,
     ...(input.structured ? { dialogue: input.dialogue, action: input.action } : {}) };
   const { role: _role, ...pending }: Pending & { role: string } = user;
   let streaming = true;
@@ -192,28 +216,52 @@ export async function runDialogue(input: Input, options: DialogueOptions, ports:
     const content = turn ? turn.text + (notice ? '\n\n' + notice : '') : notice || '[图片处理提示] 本次图片未能识别，请用文字补充。';
     const spokenText = turn?.text || content;
     const userContext = (text + (hasImages ? '\n[本轮图片不保留在历史中，后续不能假装重新看到图片]' : '')).slice(0, 2000);
-    const next = localOnly || externalShared ? history : [...history, { role: 'user', content: userContext }, { role: 'assistant', content }].slice(-12);
-    let presentation: unknown = fallback ? null : turn?.presentation ?? null;
-    try { ports.validatePresentation(spokenText, presentation); }
-    catch { presentation = ports.localPresentation(spokenText, text, next); }
-    const assistant = { id: ports.newId(), time: ports.now(), role: 'assistant', text: content, spokenText, channel, presentation, ...options.story };
-    if (localMemory) Object.assign(assistant, { localMemory: true });
+    const approved = turn && !fallback && !localOnly && !options.story ? turn : undefined;
+    const cue = approved && scene ? sceneCue(approved, scene) : {};
+    const plan = approved && ports.publishBatch && !turn?.appearanceEvent
+      ? matchingPlan(approved.dialoguePlan, spokenText, scene || {}) : undefined;
+    const parts: Delivery[] = plan ? messages(plan.beats) : [{ kind: 'message', text: spokenText }];
+    if (!plan?.beats.some(beat => beat.sceneChange || beat.sceneMark || beat.sceneAction)) Object.assign(parts[0], cue);
+    const next = localOnly || externalShared ? history : [...history, { role: 'user', content: userContext },
+      { role: 'assistant', content: parts.length > 1 ? parts[0].text! : content }].slice(-12);
+    let offset = 0;
+    const assistants = parts.map((part, index) => {
+      const line = part.text!;
+      let presentation: unknown = fallback ? null : turn?.presentation ?? null;
+      if (parts.length > 1) presentation = slicePresentation(presentation, offset, offset + line.length);
+      offset += line.length;
+      try { ports.validatePresentation(line, presentation); }
+      catch { presentation = ports.localPresentation(line, text, next); }
+      return {
+        id: ports.newId(), turnId, sequence: index + 1, time: ports.now(), role: 'assistant', channel, presentation,
+        text: line + (turn && notice && index === parts.length - 1 ? '\n\n' + notice : ''), spokenText: line,
+        ...(plan || Object.keys(cue).length ? { delivery: part } : {}), ...options.story,
+        ...(localMemory ? { localMemory: true } : {}),
+      };
+    });
+    if (plan && ports.beforeFirst) {
+      if (!await ports.beforeFirst(parts[0]) || cancelled() || store?.active().id !== session?.id) return cancel();
+    }
+    const assistant = assistants[0];
     if (store && session) {
-      try { store.append(session.id, [user, assistant], { contextTexts: localOnly || options.story ? [null, null] : [userContext, content] }); }
+      try { store.append(session.id, [user, assistant], { contextTexts: localOnly || options.story ? [null, null] : [userContext, assistant.text] }); }
       catch (error) { throw Error('聊天记录写入失败，请检查磁盘空间和资料目录权限。', { cause: error }); }
       committed = true;
       localMemory?.commit();
     }
-    ports.publish(user, assistant, store && !options.story ? next : null, {
-      canon, appearance: fallback ? null : turn?.appearanceEvent,
+    const event = {
+      canon, appearance: fallback ? null : turn?.appearanceEvent, followup: plan?.continuation === 'continue',
       diagnostic: fallback && turn?.diagnostic ? { ...turn.diagnostic, finalPlan: null, fallback: true, reason: 'dialogue-fallback' } : turn?.diagnostic,
-      ...(!fallback && scene?.key && turn?.sceneMark && scene.marks?.includes(turn.sceneMark) ? { sceneMark: { scene: scene.key, name: turn.sceneMark } } : {}),
-    });
+      ...(scene?.key && cue.sceneMark ? { sceneMark: { scene: scene.key, name: cue.sceneMark } } : {}),
+    };
+    if (ports.publishBatch) ports.publishBatch(user, assistants, store && !options.story ? next : null, event);
+    else ports.publish(user, assistant, store && !options.story ? next : null, event);
     if (!options.story && !localOnly && !externalShared && session?.memoryPolicy !== 'isolated') {
       try { ports.remember?.(user, assistant, fallback ? null : turn?.plan, !options.hasMedia && !fallback, session); }
       catch { ports.memoryFailed?.(); }
     }
-    return { ok: true, canon, text: content, spokenText, id: assistant.id, notice, localOnly };
+    return { ok: true, canon, text: content, spokenText, id: assistant.id, notice, localOnly,
+      ...(channel === 'qq' && parts.length > 1 ? { replies: assistants.map(row => row.spokenText) } : {}) };
   } catch (error) {
     ports.discard?.();
     if (cancelled()) return cancellation;

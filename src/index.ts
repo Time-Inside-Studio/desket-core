@@ -10,6 +10,7 @@ export * from './host';
 export * from './presentation';
 export * from './runtime';
 export * from './dialogue-engine';
+export * from './dialogue-plan';
 export * from './dialogue-stream';
 export * from './dialogue-result';
 export * from './model-dialogue';

@@ -36,6 +36,14 @@
 
 Responses 等待 response.completed，Messages 需要正常 stop_reason 和 message_stop，Interactions 只接收 model_output 步骤并等待 interaction.completed。仅有 [DONE]、连接断开、超限、拒答、格式错误和会话切换均不能提交动作。新接口沿用本地自动召回，不为普通聊天追加查询轮次。Chat 的显式深查规则见下文。
 
+## 连续回复与情景演出
+
+在同一轮中用 `plan.version = 1` 和 1–4 个 `beats` 表达发言、动作与停顿。台词按顺序拼接后与审核通过的完整正文逐字一致。表情分段按每条消息的范围重新计算偏移。旧回复、校验回退、换装和剧情沿用单条交付。
+
+宿主通过 `publishBatch` 支持分条交付。用户消息的 `sequence` 为 0，同一 `turnId` 下的回复从 1 递增。逐条发布后保留已发送的前缀，整轮提取一次记忆。电脑在主动关心开启、发送渠道为桌面且模型选择 `continue` 时，等待上一条播放完成后安排一次可取消的补充。补充沿用主动关心的次数与免打扰规则。
+
+单人情景通过 `sceneMark`、`sceneAction`、`sceneChange` 引用当前宿主列出的点位、动作和地点。换景独占这一轮的场景操作，下一轮按新地点重新获取选项。动作与停顿由播放器执行，对话历史只记录台词。
+
 ## 默认预算和兼容性
 
 - 只在单角色前台聊天启用深查。回复协议为 Responses、图片、动作输入和主动关心时保留自动召回。识别“查找之前的聊天记录”“查一下原作设定”等明确请求，按需声明 search_memory、search_conversation、search_character_lore 和 search_worldbook。只接受 query 字符串，最多 256 个 UTF-16 码元，单轮最多三项，结果 JSON 合计最多 1800 个码元。400 或 422 时回退一次普通请求，当前实例记住该服务的降级状态。网络错误和取消不触发此回退。

@@ -4,6 +4,12 @@ import { copy } from './snapshot-value';
 export const instruction = '这是一次用户已开启的主动关心机会。参考最近六轮和已提供的相关记忆，没有合适话题时只返回 [SKIP]；否则只说一句自然、不催促、不责怪用户未回复的角色对白，不虚构用户经历。';
 
 type SignalLike = { aborted: boolean };
+type Followup = {
+  signal: SignalLike;
+  available: () => boolean;
+  generate: (signal: SignalLike, maxOutputTokens: number) => Promise<string>;
+  deliver: (id: string, text: string, signal: SignalLike) => Promise<{ status: string }>;
+};
 type ControllerLike = { signal: SignalLike; abort: () => void };
 type RuntimeOptions = {
   signal?: SignalLike;
@@ -90,7 +96,7 @@ function createProactiveRuntime({
     });
     current.recovered = true;
   }
-  function reason(context: any, now = clock(), delivering = false) {
+  function reason(context: any, now = clock(), delivering = false, followup?: Followup) {
     const data = context.store.data;
     const config = data.proactiveConfig;
     const state = data.proactive;
@@ -101,8 +107,9 @@ function createProactiveRuntime({
     if (Events.quiet(now, config.quietStart, config.quietEnd)) return '免打扰时段';
     if (state.unanswered >= config.maxUnanswered) return '连续未回复已达上限';
     if (!delivering && state.day === Events.day(now) && state.attempts >= 3) return '今日生成尝试已达上限';
-    if (now - state.lastChat < 1800000) return '最近聊天冷却中';
-    if (context.proactiveBlocked?.(config.channel)) return context.proactiveBlocked(config.channel);
+    if (followup && (config.channel !== 'desktop' || followup.signal.aborted || !followup.available())) return '对话已变化';
+    if (!followup && now - state.lastChat < 1800000) return '最近聊天冷却中';
+    if (!followup && context.proactiveBlocked?.(config.channel)) return context.proactiveBlocked(config.channel);
     if (config.channel === 'qq' && (!context.qq?.sendReady() || !context.qq.connected)) return 'QQ 未绑定或未连接';
     if (context.jobs.has('proactive')) return '正在处理主动关心';
     return '';
@@ -131,7 +138,7 @@ function createProactiveRuntime({
       }
     });
   }
-  async function process(context: any, now: number, current: any) {
+  async function process(context: any, now: number, current: any, followup?: Followup) {
     if (!live(context) || context.store.fatal) return;
     recover(context, current, now);
     const task = context.store.data.proactive.task;
@@ -144,7 +151,7 @@ function createProactiveRuntime({
       else if (task.expires < now) receipt(context, task.id, 'expired', now);
       return;
     }
-    if (reason(context, now) || now < context.store.data.proactive.next) return;
+    if (reason(context, now, false, followup) || (!followup && now < context.store.data.proactive.next)) return;
     const config = copy(context.store.data.proactiveConfig);
     const lastChat = context.store.data.proactive.lastChat;
     const controller = current.abort;
@@ -162,7 +169,9 @@ function createProactiveRuntime({
     });
     try {
       const text = await context.job('proactive', (jobSignal: SignalLike) =>
-        context.proactiveGenerate(combineSignals(controller.signal, jobSignal), config),
+        followup
+          ? followup.generate(combineSignals(controller.signal, jobSignal, followup.signal), config.maxOutputTokens)
+          : context.proactiveGenerate(combineSignals(controller.signal, jobSignal), config),
       );
       if (
         !live(context) ||
@@ -171,7 +180,7 @@ function createProactiveRuntime({
         JSON.stringify(context.store.data.proactiveConfig) !== JSON.stringify(config)
       )
         return;
-      const blocked = reason(context, clock(), true);
+      const blocked = reason(context, clock(), true, followup);
       if (blocked) {
         context.change((data: any) => {
           data.proactive.task.status = 'expired';
@@ -202,7 +211,9 @@ function createProactiveRuntime({
         )[row?.status];
         if (status) receipt(context, id, status);
       } else {
-        const delivery = await context.deliverProactive({ id, text, channel: 'desktop', signal: controller.signal });
+        const delivery = followup
+          ? await followup.deliver(id, text, combineSignals(controller.signal, followup.signal))
+          : await context.deliverProactive({ id, text, channel: 'desktop', signal: controller.signal });
         if (live(context) && !controller.signal.aborted)
           receipt(
             context,
@@ -219,24 +230,30 @@ function createProactiveRuntime({
       }
     }
   }
+  function schedule(context: any, now: number, followup?: Followup) {
+    if (!live(context)) return Promise.resolve();
+    const current = entry(context);
+    if (current.busy) return Promise.resolve();
+    current.busy = true;
+    return track(context, async () => {
+      try {
+        await process(context, now, current, followup);
+      } finally {
+        current.busy = false;
+      }
+    });
+  }
   const service = Object.freeze({
     owner: createId(),
     reschedule(context: any, now = clock()) {
       cancel(context, '主动关心设置已更新');
       context.change((data: any) => { data.proactive.next = data.proactiveConfig.enabled ? next(context, now) : 0; });
     },
+    followup(context: any, request: Followup) {
+      return schedule(context, clock(), request);
+    },
     tick(context: any, now = clock()) {
-      if (!live(context)) return Promise.resolve();
-      const current = entry(context);
-      if (current.busy) return Promise.resolve();
-      current.busy = true;
-      return track(context, async () => {
-        try {
-          await process(context, now, current);
-        } finally {
-          current.busy = false;
-        }
-      });
+      return schedule(context, now);
     },
     status(context: any, now = clock()) {
       return {

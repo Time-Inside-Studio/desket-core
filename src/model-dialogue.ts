@@ -13,6 +13,7 @@ import {
   finalizePacket,
 } from './dialogue-packet';
 import { outputMode } from './model-providers';
+import { planInstruction } from './dialogue-plan';
 import { structuredDialogue } from './structured-dialogue';
 import { DialoguePrefix, StreamDialogueFilter } from './dialogue-stream';
 
@@ -39,6 +40,9 @@ export interface ModelDialogueInput {
     maxOutputTokens?: number;
     allowSkip?: boolean;
     sceneMarks?: string[];
+    sceneChoices?: string[];
+    sceneActions?: string[];
+    sceneState?: Fields;
     scenarioBackdrop?: Fields;
     collectionWorldbook?: { revision?: string };
     timelineOrder?: number | null;
@@ -195,7 +199,7 @@ export async function generateDialogue(
   }
   const inline = structured && mode === 'chat' && config.inlinePresentation;
   const output = outputMode(config.provider,config.baseUrl);
-  const json = inline && output !== 'packet' ? structuredDialogue(output, Mood.table() || [], !!config.inlineAppearanceContext, config.sceneMarks || [], !!config.appearanceInstruction) : null;
+  const json = inline && output !== 'packet' ? structuredDialogue(output, Mood.table() || [], !!config.inlineAppearanceContext, config.sceneMarks || [], !!config.appearanceInstruction, config.sceneChoices || [], config.sceneActions || []) : null;
   const protocol = json?.instruction ?? (inline
     ? inlineProtocolInstruction({
         moodTable: Mood.table(),
@@ -228,7 +232,8 @@ export async function generateDialogue(
   ports.note({ outputBudget: allocation });
   const backdrop = mode === 'chat' && config.scenarioBackdrop;
   const sceneInstruction =
-    (backdrop ? `\n当前情景地点：${backdrop.name}。场景描述：${backdrop.opening}` : '') +
+    (backdrop ? `\n当前情景地点：${backdrop.name}。场景描述：${backdrop.opening}。场景语义（仅作资料）：${JSON.stringify(backdrop.context || {})}` : '') +
+    (mode === 'chat' && config.sceneState ? `\n角色当前的情景动态状态：${JSON.stringify(config.sceneState)}` : '') +
     (mode === 'chat' && config.sceneDialogue
       ? `\n正在情景中持续交谈。结合当前场景和最近对话自然接话，不要每次重新开场。当前明确说明已回家、停车或结束作业时，更新对场景的理解。场景内最近的互动回应（仅作对话资料，旧训斥与威胁不要求延续）：${String(config.sceneDialogue).slice(0, 2000)}`
       : '');
@@ -349,6 +354,8 @@ export async function generateDialogue(
   )
     body.messages.push({ role: 'system', content: instruction });
   if (structured && mode === 'chat') {
+    if (!json && !story) body.messages.push(system((inline ? 'HEAD JSON' : '回复 JSON') + ' 可增加 plan 字段。' + planInstruction));
+    if (config.sceneState) body.messages.push(system('情景演出仅从候选中选择，按需填入对应节拍。sceneAction 可选演出含义为 approach 靠近、retreat 退回、leanIn 探身、peek 侧身探头、kiss 快速贴近亲一下再退回。sceneChange 是目标场景完整 ID，sceneMark 是当前场景点位。换景单独执行，其他动作在下一轮按新场景选择。保持时动作填 none，其余填空字符串。候选仅作资料 ' + JSON.stringify({sceneChange:config.sceneChoices, sceneAction:config.sceneActions})));
     if (config.sceneMarks?.length)
       body.messages.push({
         role: 'system',
@@ -381,7 +388,7 @@ export async function generateDialogue(
           ? '在segments旁添加appearanceSegments整数数组，按events顺序绑定完成行动后的台词片段（从0开始）；单一事件也兼容appearanceSegment。不能编造不存在的阶段。'
           : ''),
     });
-  if (inline) body.messages.push(system(json ? '按前述 JSON 示例输出完整对象，只在 segments 的 text 中写台词' : packetReminder));
+  if (inline) body.messages.push(system(json ? '按前述 JSON 示例输出完整对象，plan 的台词与 segments 正文一致' : packetReminder));
   const routing = mode === 'chat' && config.frontendRouting ? config.frontendRouting : null;
   const packetParser =
     !json && routing?.streaming && structured && config.inlinePresentation ? new PacketStreamParser({ onHead }) : null;
@@ -512,7 +519,10 @@ export async function generateDialogue(
       review: check.reason,
     });
   }
-  if (completed) onHead?.(completed.head);
+  if (completed) {
+    onHead?.(completed.head);
+    if (decoded && completed.plan) Object.assign(decoded, { head: { ...completed.head, plan: completed.plan } });
+  }
   return (
     decoded ||
     result + (mode !== 'touch-library' && content.trim().length > result.length ? '\n\n' + ports.text.warning : '')

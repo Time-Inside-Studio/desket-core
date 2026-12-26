@@ -11,6 +11,9 @@ type Packet = {
   appearanceOffset?: number | null;
   appearanceOffsets?: number[] | null;
   sceneMark?: string;
+  sceneAction?: string;
+  sceneChange?: string;
+  plan?: unknown;
   diagnostic: RecordValue;
 };
 export type DialogueDecodeDependencies = {
@@ -25,7 +28,7 @@ function record(value: unknown): value is RecordValue {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
 
-function validDialogue(value: unknown): value is { segments: Array<{ text: string; emotion?: unknown }>; appearanceSegment?: unknown; appearanceSegments?: unknown; sceneMark?: unknown } {
+function validDialogue(value: unknown): value is { segments: Array<{ text: string; emotion?: unknown }>; plan?: unknown; sceneAction?: unknown; sceneChange?: unknown; appearanceSegment?: unknown; appearanceSegments?: unknown; sceneMark?: unknown } {
   return record(value) && Array.isArray(value.segments) && value.segments.length >= 1 && value.segments.length <= 100 && value.segments.every(segment =>
     record(segment) && typeof segment.text === 'string');
 }
@@ -100,6 +103,9 @@ export function createDialogueDecoder(dependencies: DialogueDecodeDependencies) 
     return {
       text,
       presentation: valid ? presentation : null,
+      ...(typeof value.sceneAction === 'string' ? { sceneAction: value.sceneAction } : {}),
+      ...(typeof value.sceneChange === 'string' ? { sceneChange: value.sceneChange } : {}),
+      ...(value.plan ? { plan: value.plan } : {}),
       appearanceOffset,
       appearanceOffsets,
       ...(typeof value.sceneMark === 'string' ? { sceneMark: value.sceneMark } : {}),

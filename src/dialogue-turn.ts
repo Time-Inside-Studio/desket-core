@@ -299,13 +299,17 @@ export function createDialogueTurn(ports: TurnPorts) {
         }
         if (appearanceEvent.events) appearanceEvent.offset = appearanceEvent.events[0].offset;
       }
-      const sceneMark = generated?.head?.sceneMark ?? generated?.sceneMark;
+      const head = generated?.head ?? generated;
+      const approved = !fallback && complete.text === text && !generated?.diagnostic?.truncated;
       return {
         ...complete,
         appearanceEvent: complete.text === text ? appearanceEvent : null,
-        ...(!fallback && complete.text === text && options.config?.sceneMarks?.includes(sceneMark)
-          ? { sceneMark }
-          : {}),
+        ...(approved ? {
+          dialoguePlan: head?.plan,
+          sceneMark: head?.sceneMark,
+          sceneAction: head?.sceneAction,
+          sceneChange: head?.sceneChange,
+        } : {}),
         appearanceOutcome,
         appearanceNotice: AppearanceOutcome.notice(appearanceOutcome),
         textNotice: !fallback && generated?.diagnostic?.truncated ? ports.warning : '',
