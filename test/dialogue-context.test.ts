@@ -2,6 +2,28 @@ import { expect, test } from 'bun:test';
 import { ConversationIndex, contextIntent, selectContext } from '../src/dialogue-context';
 import { requestWithSearch, type ChatBody } from '../src/dialogue-tools';
 import { create } from '../src/generic-canon';
+import { matchingPlan } from '../src/dialogue-plan';
+
+test('a packet check-in field preserves the requested interval only for a matching reviewed reply', () => {
+  const reply = '你先休息。';
+  const plan = { version: 1, continuation: 'await-user', checkIn: 'check-in-1h', beats: [{ kind: 'message', text: reply }] };
+  expect(matchingPlan(plan, reply, {})?.continuation).toBe('check-in-1h');
+  expect(matchingPlan({ ...plan, continuation: 'end' }, reply, {})?.continuation).toBe('end');
+  expect(matchingPlan({ ...plan, checkIn: 'tomorrow' }, reply, {})?.continuation).toBe('await-user');
+  expect(matchingPlan(plan, '已改写', {})).toBeUndefined();
+});
+
+test('packet markers copied into a plan preserve only the reviewed visible text and valid beats', () => {
+  const plan = (...texts: string[]) => ({ version: 1, continuation: 'continue', beats: texts.map(text => ({ kind: 'message', text })) });
+  const reply = '路上小心。带伞。';
+  const cleaned = matchingPlan(plan('[m:neutral]路上小心。', '[a:0]带伞。'), reply, {});
+  expect(cleaned?.continuation).toBe('continue');
+  expect(cleaned?.beats.map(beat => beat.text)).toEqual(['路上小心。', '带伞。']);
+  expect(matchingPlan(plan('[m:neutral]', reply), reply, {})).toBeUndefined();
+  expect(matchingPlan(plan('[m:neutral]改写。'), reply, {})).toBeUndefined();
+  expect(matchingPlan(plan('[extra]' + reply), reply, {})).toBeUndefined();
+  expect(matchingPlan(plan('[m:neutral]'), '[m:neutral]', {})?.beats[0].text).toBe('[m:neutral]');
+});
 
 const user = (content: string) => ({ role: 'user', content });
 const history = Array.from({ length: 12 }, (_, i) => user('最近' + i));

@@ -7,17 +7,20 @@ export type JobState<Signal extends { aborted: boolean }> = {
   pendingJobs: Set<Promise<unknown>>;
 };
 
-export function noteUser(data: { proactive: { lastChat: number; unanswered: number } }, now: number): void {
+export function noteUser(data: { proactive: { lastChat: number; unanswered: number; pendingReply?: unknown } }, now: number): void {
+  delete data.proactive.pendingReply;
   data.proactive.lastChat = now;
   data.proactive.unanswered = 0;
 }
 
 export function clearPending(data: {
+  proactive?: { lastChat: number; pendingReply?: unknown };
   pending: unknown[];
   memoryPaused: boolean;
   qqInbox?: { status: string; media: unknown[]; error?: string }[];
   outbox: { status: string; kind: string }[];
 }): void {
+  if (data.proactive) delete data.proactive.pendingReply;
   data.pending = [];
   data.memoryPaused = false;
   for (const row of data.qqInbox || [])

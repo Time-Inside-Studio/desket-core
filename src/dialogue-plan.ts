@@ -1,5 +1,8 @@
+import { packetTagPattern } from './dialogue-packet';
+
 export type DialogueBeatKind = 'message' | 'action' | 'pause';
-export type DialogueContinuation = 'await-user' | 'continue' | 'end';
+export const continuations = ['await-user', 'continue', 'end', 'check-in-30m', 'check-in-1h', 'check-in-3h'] as const;
+export type DialogueContinuation = typeof continuations[number];
 
 export type DialogueBeat = {
   kind: DialogueBeatKind;
@@ -20,9 +23,13 @@ export type DialoguePlan = {
 
 export const sceneActions = ['approach', 'retreat', 'leanIn', 'peek', 'kiss'] as const;
 export type SceneCapabilities = { marks?: string[]; choices?: string[]; actions?: readonly string[] };
-export const planInstruction = '自然回复通常用一条消息。需要追问、补充或演出时可用 plan，最多4个节拍。示例 ' +
+export const planInstruction = '依据角色性格、情绪和用户意图决定消息条数，简短回应通常一条。需要追问、补充或演出时可用 plan，最多4个节拍。示例 ' +
   '{"version":1,"continuation":"await-user","beats":[{"kind":"message","text":"等一下。"},{"kind":"message","text":"我也去！","pauseMs":600}]}。' +
-  '按顺序拼接所有节拍台词必须与完整正文逐字相同。message 写台词，action 可单独演出，pause 只停顿。pauseMs 为前置等待 0–8000 毫秒，typingMs 为输入等待 0–12000 毫秒，默认均为0，interruptible 默认 true。通常 await-user，确有话题稍后补充时用 continue，结束时用 end。';
+  'beats 的 text 只写纯台词，使用 HEAD/BODY 格式时，表情和动作标记如 [m:neutral] 仅放在 BODY。按顺序拼接所有节拍台词必须与去掉标记的正文逐字相同。message 写台词，action 可单独演出，pause 只停顿。pauseMs 为前置等待 0–8000 毫秒，typingMs 为输入等待 0–12000 毫秒，默认均为0，interruptible 默认 true。' +
+  'plan.continuation 是唯一的后续安排字段，以下六个值选一个。普通回复填 await-user，用户希望独处、明确告别或谢绝打扰填 end。' +
+  '用户明确请求过一段时间再联系，或有值得牵挂且尚未解决的具体事情时，即使现在只回一句也要输出 plan。依据用户约定、角色关系、担心程度和预计耗时选择：十几秒后补充填 continue，半小时后填 check-in-30m，一小时后填 check-in-1h，三小时后填 check-in-3h。' +
+  'beats 只写现在要说的话。用户持续未回复时，系统会在约定时间重新询问你，届时再说后续内容。示例：用户想休息一小时后再联系，plan 为 ' +
+  '{"version":1,"continuation":"check-in-1h","beats":[{"kind":"message","text":"好，你先休息。"}]}。';
 
 function duration(value: unknown, max: number) {
   if (value === undefined) return 0;
@@ -43,8 +50,13 @@ export function decodeDialoguePlan(value: unknown, options: SceneCapabilities = 
   const row = value as Record<string, unknown>;
   if (!row || row.version !== 1 || !Array.isArray(row.beats) || !row.beats.length || row.beats.length > 4)
     throw Error('对话节拍计划格式无效');
-  const continuation = row.continuation;
-  if (continuation !== 'await-user' && continuation !== 'continue' && continuation !== 'end') throw Error('对话后续状态无效');
+  let continuation = row.continuation as DialogueContinuation;
+  if (!continuations.includes(continuation)) throw Error('对话后续状态无效');
+  // Some packet responses put the check-in interval beside the default continuation.
+  if (continuation === 'await-user' || continuation === 'continue') {
+    const checkIn = continuations.find(value => value.startsWith('check-in-') && value === row.checkIn);
+    if (checkIn) continuation = checkIn;
+  }
   const beats = row.beats.map((item): DialogueBeat => {
     if (!item || typeof item !== 'object' || !['message','action','pause'].includes(item.kind)) throw Error('对话节拍类型无效');
     const text = item.text ?? '';
@@ -70,6 +82,15 @@ export function matchingPlan(value: unknown, text: string, options: SceneCapabil
   if (!value) return;
   try {
     const plan = decodeDialoguePlan(value, options);
-    if (plan.beats.map(beat => beat.text || '').join('') === text) return plan;
+    const matches = (beats: DialogueBeat[]) => {
+      const lines = beats.filter(beat => beat.text).map(beat => beat.text);
+      // A packet may separate entire messages with a line break in BODY.
+      return lines.join('') === text || lines.join('\n') === text;
+    };
+    if (matches(plan.beats)) return plan;
+    // Some models copy inline BODY markers into the plan. Revalidate every cleaned beat.
+    const tags = packetTagPattern();
+    const beats = plan.beats.map(beat => beat.text ? { ...beat, text: beat.text.replace(tags, '') } : beat);
+    if (matches(beats)) return decodeDialoguePlan({ ...plan, beats }, options);
   } catch { /* The validated dialogue is still playable on its own. */ }
 }

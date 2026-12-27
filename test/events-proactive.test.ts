@@ -19,6 +19,11 @@ test('proactive settings preserve defaults, legacy values and state validation',
   expect(proactive.config({ enabled: true, maxOutputTokens: 512 })).toMatchObject({ enabled: true, maxOutputTokens: 512, minHours: 2 });
   expect(proactive.legacy({ proactive: true, minHours: 4 })).toMatchObject({ enabled: true, channel: 'qq', minHours: 4 });
   expect(proactive.state()).toMatchObject({ unanswered: 0, lastDelivery: 0, lastResult: '尚未执行', task: null });
+  const paused = proactive.config({ messagingEnabled: false, careEnabled: true, enabled: true });
+  expect(paused.enabled).toBe(false);
+  expect(proactive.config({ minHours: 1 }, paused)).toMatchObject({ messagingEnabled: false, careEnabled: true });
+  expect(proactive.config({ messagingEnabled: true }, paused).enabled).toBe(true);
+  expect(() => proactive.config({ messagingEnabled: 'true' })).toThrow();
   expect(() => proactive.config({ minHours: 25 })).toThrow();
   expect(() => proactive.validateState({ ...proactive.state(), unanswered: -1 })).toThrow();
 });

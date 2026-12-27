@@ -3,6 +3,10 @@ const BODY_START = '<<<DESKET:BODY>>>';
 const END_MARKER = '<<<DESKET:END>>>';
 const MAX_HEAD_CHARS = 4096;
 
+export function packetTagPattern() {
+  return /\[(m|a):([a-zA-Z0-9_-]{1,32})\]/g;
+}
+
 type InstructionOptions = {
   separateAppearance?: boolean;
   moodTable?: Array<{ id: string; when?: string; avoid?: string }>;
@@ -321,7 +325,7 @@ class PacketStreamParser {
 
   _consumeTags(segment: string, final: boolean): string {
     let visible = '';
-    const pattern = /\[(m|a):([a-zA-Z0-9_-]{1,32})\]/g;
+    const pattern = packetTagPattern();
     let last = 0;
     let match;
     while ((match = pattern.exec(segment)) !== null) {

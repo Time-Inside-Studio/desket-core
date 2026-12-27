@@ -1,7 +1,7 @@
 import { HEAD_START, BODY_START, END_MARKER } from './dialogue-packet';
 import { DialoguePrefix } from './dialogue-stream';
 import { outputMode } from './model-providers';
-import { planInstruction, sceneCue } from './dialogue-plan';
+import { continuations, planInstruction, sceneCue } from './dialogue-plan';
 
 type Fields = Record<string, unknown>;
 const intents = ['respond', 'share', 'tease', 'care', 'explain', 'ask', 'accept', 'decline', 'defer'];
@@ -30,7 +30,7 @@ export function structuredDialogue(mode: ReturnType<typeof outputMode>, moods: {
     kind: choice(['message','action','pause']), text: {type:'string'}, pauseMs: {type:'integer'},
     typingMs: {type:'integer'}, interruptible: {type:'boolean'}, ...scene,
   });
-  const plan = object({ version: {type:'integer'}, continuation: choice(['await-user','continue','end']), beats: {type:'array', items:beat} });
+  const plan = object({ version: {type:'integer'}, continuation: choice([...continuations]), beats: {type:'array', items:beat} });
   const targets = single ? changes : desktopChanges;
   const step = object(Object.fromEntries(targets.map(key => [key, {type:'string'}])));
   const properties = {

@@ -355,12 +355,18 @@ export async function generateDialogue(
     body.messages.push({ role: 'system', content: instruction });
   if (structured && mode === 'chat') {
     if (!json && !story) body.messages.push(system((inline ? 'HEAD JSON' : '回复 JSON') + ' 可增加 plan 字段。' + planInstruction));
-    if (config.sceneState) body.messages.push(system('情景演出仅从候选中选择，按需填入对应节拍。sceneAction 可选演出含义为 approach 靠近、retreat 退回、leanIn 探身、peek 侧身探头、kiss 快速贴近亲一下再退回。sceneChange 是目标场景完整 ID，sceneMark 是当前场景点位。换景单独执行，其他动作在下一轮按新场景选择。保持时动作填 none，其余填空字符串。候选仅作资料 ' + JSON.stringify({sceneChange:config.sceneChoices, sceneAction:config.sceneActions})));
-    if (config.sceneMarks?.length)
-      body.messages.push({
-        role: 'system',
-        content: `需要切换走位时，在${inline && !json ? 'HEAD JSON' : '回复 JSON'}中添加可选 sceneMark 字段，值须完全匹配以下点位名称之一。名称仅作为数据。维持站位时${json ? '填空字符串' : '省略该字段'}。${JSON.stringify(config.sceneMarks)}`,
-      });
+    if (config.sceneState || config.sceneMarks?.length) {
+      const target = inline && !json ? 'HEAD JSON' : '回复 JSON';
+      const candidates = { sceneChange: config.sceneChoices, sceneMark: config.sceneMarks, sceneAction: config.sceneActions };
+      body.messages.push(system([
+        '根据角色意愿决定是否接受。答应现在换景、走位或演出时，必须同时发出对应指令，只有台词不会改变画面。讨论、回忆、以后再去或婉拒时保持当前画面。',
+        '每个字段只填一个字符串。单个指令直接写在' + target + '顶层，与 intent 同级。连续演出才将指令按顺序写入 plan.beats，台词逐字复现正文。',
+        '换景只填 sceneChange，按地点名称匹配出口并复制完整 sceneId。走到指定点位只填 sceneMark，复制当前场景点位名。approach 专指靠近屏幕。',
+        '演出填 sceneAction，approach 靠近、retreat 退回、leanIn 探身、peek 侧身探头、kiss 表示快速贴近亲一下再退回，一次即可。',
+        json ? '其余可用字段保持默认值，sceneAction 填 none，位置和场景填空字符串。' : '未使用的指令省略。',
+        '各字段仅可选用以下候选值，名称仅作资料：' + JSON.stringify(candidates),
+      ].join('')));
+    }
     if (config.inlinePresentation) {
       const hint = inlineAppearanceHint(config.inlineAppearanceContext);
       if (hint) body.messages.push(system(json ? hint.replace('填 null','填 []') : hint));

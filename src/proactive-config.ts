@@ -1,6 +1,11 @@
+import { isSessionId } from './chat-session';
 import { outputLimit } from './generation-limits';
 
 type ProactiveConfig = {
+  messagingEnabled: boolean;
+  followupEnabled: boolean;
+  checkInEnabled: boolean;
+  careEnabled: boolean;
   enabled: boolean;
   channel: 'desktop' | 'qq';
   minHours: number;
@@ -16,10 +21,19 @@ type ProactiveState = {
   lastDelivery: number;
   lastResult: string;
   task: Record<string, any> | null;
+  activeSession: {
+    id: string | null;
+    mode: 'last-used' | 'manual';
+    updatedAt: number;
+  };
   [key: string]: any;
 };
 
 const defaults = (): ProactiveConfig => ({
+  messagingEnabled: false,
+  followupEnabled: true,
+  checkInEnabled: false,
+  careEnabled: false,
   enabled: false,
   channel: 'desktop',
   minHours: 2,
@@ -32,9 +46,21 @@ const defaults = (): ProactiveConfig => ({
 
 function config(value: Record<string, any> = {}, old: ProactiveConfig = defaults()): ProactiveConfig {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw Error('主动关心设置格式无效');
-  const out = { ...old, ...value };
+  for (const key of ['enabled', 'messagingEnabled', 'followupEnabled', 'checkInEnabled', 'careEnabled']) {
+    if (key in value && typeof value[key] !== 'boolean') throw Error('主动消息开关无效');
+  }
+  const legacyEnabled = ['messagingEnabled', 'careEnabled', 'followupEnabled', 'checkInEnabled'].some(key => key in value) ? undefined : value.enabled;
+  const out = {
+    ...old,
+    ...value,
+    followupEnabled: value.followupEnabled ?? old.followupEnabled ?? true,
+    checkInEnabled: value.checkInEnabled ?? old.checkInEnabled ?? false,
+    messagingEnabled: value.messagingEnabled ?? legacyEnabled ?? old.messagingEnabled ?? old.enabled,
+    careEnabled: value.careEnabled ?? legacyEnabled ?? old.careEnabled ?? old.enabled,
+  };
   if (
-    typeof out.enabled !== 'boolean' ||
+    typeof out.messagingEnabled !== 'boolean' ||
+    typeof out.careEnabled !== 'boolean' ||
     !['desktop', 'qq'].includes(out.channel) ||
     ![out.minHours, out.maxHours].every(Number.isFinite) ||
     out.minHours < 0.5 ||
@@ -49,12 +75,12 @@ function config(value: Record<string, any> = {}, old: ProactiveConfig = defaults
   }
   outputLimit(out.maxOutputTokens);
   const normalized = out as Record<string, any>;
+  normalized.enabled = out.messagingEnabled && out.careEnabled;
   return Object.fromEntries(Object.keys(defaults()).map((key) => [key, normalized[key]])) as ProactiveConfig;
 }
 
 function legacy(qq: Record<string, any> = {}): ProactiveConfig {
   return config({
-    ...defaults(),
     enabled: qq.proactive === true,
     channel: qq.proactive ? 'qq' : 'desktop',
     ...Object.fromEntries(
@@ -66,7 +92,19 @@ function legacy(qq: Record<string, any> = {}): ProactiveConfig {
 }
 
 function state(value: Record<string, any> = {}): ProactiveState {
-  return { unanswered: 0, lastDelivery: 0, lastResult: '尚未执行', task: null, ...value };
+  const activeSession = value.activeSession && typeof value.activeSession === 'object' ? value.activeSession : {};
+  return {
+    unanswered: 0,
+    lastDelivery: 0,
+    lastResult: '尚未执行',
+    task: null,
+    ...value,
+    activeSession: {
+      id: typeof activeSession.id === 'string' ? activeSession.id : null,
+      mode: activeSession.mode === 'manual' ? 'manual' : 'last-used',
+      updatedAt: Number.isFinite(activeSession.updatedAt) ? activeSession.updatedAt : 0,
+    },
+  };
 }
 
 function validateState(value: ProactiveState): void {
@@ -80,6 +118,12 @@ function validateState(value: ProactiveState): void {
     throw Error('主动关心执行状态无效');
   }
   const task = value.task;
+  const binding = value.activeSession;
+  if (!binding || (binding.id !== null && !isSessionId(binding.id)) ||
+      !['last-used', 'manual'].includes(binding.mode) || !Number.isFinite(binding.updatedAt) ||
+      (binding.mode === 'manual' && !binding.id)) {
+    throw Error('主动消息目标会话无效');
+  }
   if (
     task !== null &&
     (!task ||
@@ -95,7 +139,10 @@ function validateState(value: ProactiveState): void {
 }
 
 const schema = {
-  enabled: { label: '允许 AI 主动关心（会调用聊天模型）', type: 'boolean' },
+  messagingEnabled: { label: '主动消息发送', type: 'boolean' },
+  followupEnabled: { label: '对话后主动补充', type: 'boolean' },
+  checkInEnabled: { label: '长时间未回复时主动跟进', type: 'boolean' },
+  careEnabled: { label: '主动关心', type: 'boolean' },
   channel: { label: '发送渠道', type: 'select', options: { desktop: '仅桌面', qq: '仅已绑定 QQ' } },
   minHours: { label: '最小间隔（小时）', type: 'number', min: 0.5, max: 24, step: 0.5 },
   maxHours: { label: '最大间隔（小时）', type: 'number', min: 0.5, max: 24, step: 0.5 },

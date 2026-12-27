@@ -15,7 +15,7 @@ type Pending = Omit<StoredMessage, 'role'> & {
 };
 type Delivery = DialogueBeat & { before?: DialogueBeat[]; after?: DialogueBeat[] };
 type Assistant = StoredMessage & { channel: string; spokenText: string; presentation: unknown; delivery?: Delivery };
-type ReplyEvent = { appearance: unknown; diagnostic?: Fields; canon?: Canon; followup: boolean; sceneMark?: { scene: string; name: string } };
+type ReplyEvent = { appearance: unknown; diagnostic?: Fields; canon?: Canon; followup: boolean; continuation?: import('./dialogue-plan').DialogueContinuation; sceneMark?: { scene: string; name: string } };
 type Config = Fields & { model?: string; baseUrl?: string; memories?: unknown };
 type Prepared = { text: string; images: unknown[]; notice: string; localOnly: boolean };
 type Generated = {
@@ -221,15 +221,23 @@ export async function runDialogue(input: Input, options: DialogueOptions, ports:
     const plan = approved && ports.publishBatch && !turn?.appearanceEvent
       ? matchingPlan(approved.dialoguePlan, spokenText, scene || {}) : undefined;
     const parts: Delivery[] = plan ? messages(plan.beats) : [{ kind: 'message', text: spokenText }];
-    if (!plan?.beats.some(beat => beat.sceneChange || beat.sceneMark || beat.sceneAction)) Object.assign(parts[0], cue);
+    if (!plan?.beats.some(beat => beat.sceneChange || beat.sceneMark || beat.sceneAction)) {
+      Object.assign(parts[0], cue);
+    } else if (cue.sceneMark && !plan.beats.some(beat => beat.sceneMark || beat.sceneChange)) {
+      // The packet can specify the starting position in HEAD and the motion in a beat.
+      parts[0].sceneMark = cue.sceneMark;
+    }
     const next = localOnly || externalShared ? history : [...history, { role: 'user', content: userContext },
       { role: 'assistant', content: parts.length > 1 ? parts[0].text! : content }].slice(-12);
     let offset = 0;
     const assistants = parts.map((part, index) => {
       const line = part.text!;
       let presentation: unknown = fallback ? null : turn?.presentation ?? null;
-      if (parts.length > 1) presentation = slicePresentation(presentation, offset, offset + line.length);
-      offset += line.length;
+      if (parts.length > 1) {
+        const start = spokenText.indexOf(line, offset);
+        offset = start + line.length;
+        presentation = slicePresentation(presentation, start, offset);
+      }
       try { ports.validatePresentation(line, presentation); }
       catch { presentation = ports.localPresentation(line, text, next); }
       return {
@@ -250,7 +258,7 @@ export async function runDialogue(input: Input, options: DialogueOptions, ports:
       localMemory?.commit();
     }
     const event = {
-      canon, appearance: fallback ? null : turn?.appearanceEvent, followup: plan?.continuation === 'continue',
+      canon, appearance: fallback ? null : turn?.appearanceEvent, followup: plan?.continuation === 'continue', continuation: plan?.continuation,
       diagnostic: fallback && turn?.diagnostic ? { ...turn.diagnostic, finalPlan: null, fallback: true, reason: 'dialogue-fallback' } : turn?.diagnostic,
       ...(scene?.key && cue.sceneMark ? { sceneMark: { scene: scene.key, name: cue.sceneMark } } : {}),
     };
