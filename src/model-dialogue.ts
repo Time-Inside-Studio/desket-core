@@ -13,6 +13,7 @@ import {
   finalizePacket,
 } from './dialogue-packet';
 import { outputMode } from './model-providers';
+import { validateModelSampling } from './model-wire';
 import { planInstruction } from './dialogue-plan';
 import { structuredDialogue } from './structured-dialogue';
 import { DialoguePrefix, StreamDialogueFilter } from './dialogue-stream';
@@ -310,6 +311,7 @@ export async function generateDialogue(
   const body: ChatBody = {
     model: config.model.trim(),
     temperature: 0.8,
+    ...(config.sampling ? { sampling: validateModelSampling(config.sampling) } : {}),
     ...(json?.format ? {response_format:json.format} : {}),
     max_tokens: budget,
     messages: [

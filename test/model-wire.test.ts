@@ -1,11 +1,34 @@
 import { expect, test } from 'bun:test';
 import { modelProviders, outputMode } from '../src/model-providers';
-import { encodeModelRequest, decodeModelResponse, ModelStream, modelCodec } from '../src/model-wire';
+import { encodeModelRequest, decodeModelResponse, ModelStream, modelCodec, validateModelSampling } from '../src/model-wire';
 import { structuredDialogue } from '../src/structured-dialogue';
 import { DialoguePrefix } from '../src/dialogue-stream';
 
 const moods = [{id:'neutral'}];
 const messages = [{role:'system',content:'rules'},{role:'user',content:'test'}];
+test('chat sampling overrides preserve zero and map only supported wire fields', () => {
+  const sampling = {temperature:0, top_p:0.9, top_k:40, frequency_penalty:-0.5, presence_penalty:0};
+  const body = {model:'example', messages, temperature:0.8, max_tokens:512, sampling};
+  const chat = encodeModelRequest('chat',body,false,'https://example.com/v1');
+  expect(chat).toMatchObject(sampling);
+  expect(chat.sampling).toBeUndefined();
+  expect(encodeModelRequest('chat',body,false,'https://api.openai.com/v1').top_k).toBeUndefined();
+  const responses = encodeModelRequest('responses',body,false,'https://api.openai.com/v1');
+  expect(responses).toMatchObject({temperature:0,top_p:0.9});
+  expect(responses.top_k).toBeUndefined();
+  expect(responses.frequency_penalty).toBeUndefined();
+  const messagesBody = encodeModelRequest('messages',body,false,'https://example.com/v1');
+  expect(messagesBody).toMatchObject({temperature:0,top_p:0.9,top_k:40});
+  expect(messagesBody.presence_penalty).toBeUndefined();
+  expect(encodeModelRequest('messages',body,false,'https://api.anthropic.com/v1').temperature).toBeUndefined();
+  const interactions = encodeModelRequest('interactions',body,false,'https://example.com/v1');
+  expect(interactions.generation_config).toEqual({max_output_tokens:512,temperature:0,top_p:0.9});
+  expect(encodeModelRequest('interactions',body,false,'https://generativelanguage.googleapis.com/v1').generation_config).toEqual({max_output_tokens:512});
+  expect(validateModelSampling(undefined)).toEqual({});
+  for (const invalid of [{temperature:NaN},{top_p:1.1},{top_k:0},{top_k:1.5},{presence_penalty:3},{unknown:1}]) {
+    expect(()=>validateModelSampling(invalid)).toThrow();
+  }
+});
 test('all editors share the same ordered providers and capability defaults', () => {
   expect(modelProviders.map(row=>row.name)).toEqual(['GLM','DeepSeek','Kimi','GPT','Gemini','Grok','MiniMax','mimo','Claude','custom']);
   expect(modelProviders.map(row=>outputMode(row.protocol,row.baseUrl))).toEqual([

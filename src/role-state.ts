@@ -14,6 +14,7 @@ export interface RoleSnapshot extends RoleInteractionState {
   story: unknown;
   character: { address: string; relationship: string; catchphrase: string; notes: string };
   ai: { baseUrl: string; model: string; prompt: string; notes: string; persona: string; maxOutputTokens: number;
+    sampling?: import('./model-wire').ModelSampling;
     vision: string; visionVerified: boolean; visionTarget: string };
   personaSource: { characterId: string; value: string };
   dialogueCursor: Record<string, number>;

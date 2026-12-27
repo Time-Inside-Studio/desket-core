@@ -22,6 +22,7 @@ export type ChatBody = {
   response_format?: object;
   model: string;
   temperature: number;
+  sampling?: import('./model-wire').ModelSampling;
   max_tokens: number;
   messages: {
     role: string;

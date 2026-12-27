@@ -1,6 +1,25 @@
 import { outputMode } from './model-providers';
 
 type Json = Record<string, any>;
+export const samplingLimits = {
+  temperature: [0, 2], top_p: [0, 1], top_k: [1, Number.MAX_SAFE_INTEGER],
+  frequency_penalty: [-2, 2], presence_penalty: [-2, 2],
+} as const;
+export type ModelSampling = Partial<Record<keyof typeof samplingLimits, number>>;
+
+export function validateModelSampling(value: unknown): ModelSampling {
+  if (value === undefined) return {};
+  if (!value || typeof value !== 'object' || Array.isArray(value)) throw Error('模型采样参数无效');
+  const result: ModelSampling = {};
+  for (const [name, number] of Object.entries(value)) {
+    if (!Object.hasOwn(samplingLimits, name)) throw Error('模型采样参数无效');
+    const key = name as keyof ModelSampling;
+    const [min, max] = samplingLimits[key];
+    if (typeof number !== 'number' || !Number.isFinite(number) || number < min || number > max || (key === 'top_k' && !Number.isSafeInteger(number))) throw Error(name + ' 参数无效');
+    result[key] = number;
+  }
+  return result;
+}
 function failure(): never {
   throw Object.assign(Error('模型回复中断或格式无效，请重新发送'), {code:'stream-error'});
 }
@@ -21,7 +40,13 @@ function parts(content: unknown, protocol:string, assistant:boolean) {
 
 /** No host, URL or credential is ever selected by the model. */
 export function encodeModelRequest(protocol:string, body:Json, stream:boolean, base=''): Json {
-  if (protocol === 'chat') return body;
+  const { sampling: rawSampling, ...requestBody } = body;
+  const sampling = validateModelSampling(rawSampling);
+  const host = /^https:\/\/([^/:?#]+)/i.exec(base)?.[1].toLowerCase();
+  if (protocol === 'chat') {
+    const { top_k, ...standard } = sampling;
+    return {...requestBody, ...standard, ...(top_k !== undefined && host !== 'api.openai.com' ? {top_k} : {})};
+  }
   if (!['responses','messages','interactions'].includes(protocol) || body.tools) return failure();
   const instructions:string[] = [];
   const input:Json[] = [];
@@ -44,6 +69,9 @@ export function encodeModelRequest(protocol:string, body:Json, stream:boolean, b
     request.messages = input;
     if (system) request.system = system;
     request.max_tokens = body.max_tokens ?? 2048;
+    for (const key of ['temperature', 'top_p', 'top_k'] as const) {
+      if (sampling[key] !== undefined && host !== 'api.anthropic.com') request[key] = sampling[key];
+    }
     if (schema) request.output_config = {format:{type:'json_schema',schema}};
     return request;
   }
@@ -52,6 +80,9 @@ export function encodeModelRequest(protocol:string, body:Json, stream:boolean, b
   if (protocol === 'interactions') {
     if (system) request.system_instruction = system;
     if (body.max_tokens) request.generation_config = {max_output_tokens:body.max_tokens};
+    for (const key of ['temperature', 'top_p'] as const) {
+      if (sampling[key] !== undefined && host !== 'generativelanguage.googleapis.com') (request.generation_config ??= {})[key] = sampling[key];
+    }
     if (schema) request.response_format = {type:'text',mime_type:'application/json',schema};
     return request;
   }
@@ -59,6 +90,9 @@ export function encodeModelRequest(protocol:string, body:Json, stream:boolean, b
   if (body.max_tokens) request.max_output_tokens = body.max_tokens;
   const mode = outputMode(protocol,base);
   if (Number.isFinite(body.temperature) && !/^https:\/\/(?:api\.openai\.com|api\.moonshot\.(cn|ai))\//i.test(base)) request.temperature = body.temperature;
+  for (const key of ['temperature', 'top_p'] as const) {
+    if (sampling[key] !== undefined) request[key] = sampling[key];
+  }
   if (schema && mode !== 'prompt' && mode !== 'object') {
     const {name,strict} = format.json_schema;
     request.text = {format:{type:'json_schema',name,schema,...(mode==='strict' && strict ? {strict:true} : {})}};
