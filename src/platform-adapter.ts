@@ -49,6 +49,9 @@ export interface SessionPort {
   historyForContext(id?: string, maxTurns?: number, storyKey?: string): unknown[];
   resetContext(id?: string): void;
   clearAllMessages(): void;
+  exportBatch?(id: string, after: number): { position: number; payload_json: string }[];
+  importChats?(value: unknown, owner: string): number;
+  replaceChats?(sessions: {info: SessionRecord; messages: StoredMessage[]}[], activeId: string): void;
 }
 
 export interface PlatformAdapter extends SessionHost {
@@ -104,6 +107,13 @@ export function bindRuntimePlatform(
         historyForContext: (id, turns, storyKey) => commit(() => store.historyForContext(id, turns, storyKey)),
         resetContext: (id) => commit(() => store.resetContext(id)),
         clearAllMessages: () => commit(() => store.clearAllMessages()),
+        ...(store.exportBatch && { exportBatch: (id: string, after: number) => commit(() => store.exportBatch!(id, after)) }),
+        ...(store.replaceChats && { replaceChats: (entries: {info: SessionRecord; messages: StoredMessage[]}[], activeId: string) =>
+          commit(() => store.replaceChats!(entries, activeId)) }),
+        ...(store.importChats && { importChats: (value: unknown, owner: string) => commit(() => {
+          if (owner !== context.pack.characterId) throw Error('identity-mismatch');
+          return store.importChats!(value, owner);
+        }) }),
       };
       sessions = Object.freeze(port);
       return sessions;

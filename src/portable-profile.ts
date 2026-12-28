@@ -1,4 +1,6 @@
 import { memoryKinds } from './companion-store';
+import { isSessionId, MAX_SESSIONS, MEMORY_POLICIES } from './chat-session';
+import { validate as validateBook } from './worldbook';
 import { parse } from './important-events';
 
 export const kinds = ['memories', 'events', 'summaries', 'care', 'wardrobe'];
@@ -136,4 +138,67 @@ export function restore(kind: string, value: Fields, data: Fields, hash: (value:
     const channels = new Map(data.events.map((item: Fields) => [item.id, item.channel]));
     data.events = rows.map((item: Fields) => ({ ...item, channel: channels.get(item.id) ?? 'desktop' }));
   } else throw Error('同步范围无效');
+}
+
+// The same allowlist is applied both on export and on restore. Never copy runtime or provider objects wholesale.
+export const backupLimits = { bytes: 16 * 1024 * 1024, messages: 100_000 } as const;
+export const backupKinds = ['preferences', 'worldbook', 'memories', 'events', 'care', 'wardrobe'] as const;
+
+function backupMessage(row: Fields) {
+  check(row && (row.role === 'user' || row.role === 'assistant') && text(row.id, 200).trim());
+  check(Number.isSafeInteger(row.time));
+  const data: Fields = { id: row.id, role: row.role, text: text(row.text, 65536), time: number(row.time, 8640000000000000) };
+  for (const key of ['storyKey', 'storyLabel', 'action', 'dialogue']) if (row[key] != null) data[key] = text(row[key], 4000);
+  if (row.turnId != null) {
+    check(isSessionId(row.turnId) && Number.isSafeInteger(row.sequence));
+    data.turnId = row.turnId;
+    data.sequence = number(row.sequence, 4);
+  }
+  if (row.origin === 'follow-up') data.origin = row.origin;
+  if (row.kind === 'event') data.kind = row.kind;
+  if (row.localMemory === true) data.localMemory = true;
+  if (row.incomplete === true) data.incomplete = true;
+  if (row.channel === 'pocket' || row.channel === 'desktop') data.channel = row.channel;
+  return data;
+}
+
+export function roleBackup(value: Fields, identity: { characterId: string; packageVersion: string }) {
+  check(value?.format === 'desket.role' && value.version === 1 && value.characterId === identity.characterId &&
+    value.packageVersion === identity.packageVersion && !!identity.packageVersion && !!identity.characterId);
+  check(Array.isArray(value.sessions) && value.sessions.length > 0 && value.sessions.length <= MAX_SESSIONS);
+  const seen = new Set<string>();
+  let count = 0;
+  const sessions = value.sessions.map((entry: Fields) => {
+    const info = entry?.info;
+    check(info && isSessionId(info.id) && !seen.has(info.id) && Array.isArray(entry.messages));
+    seen.add(info.id);
+    const ids = new Set<string>();
+    const messages = entry.messages.filter(item => item?.channel !== 'qq').map(item => {
+      const row = backupMessage(item);
+      check(++count <= backupLimits.messages && !ids.has(row.id));
+      ids.add(row.id);
+      return row;
+    });
+    check(MEMORY_POLICIES.includes(info.memoryPolicy));
+    check(info.timelineOrder == null || Number.isSafeInteger(info.timelineOrder));
+    const title = text(info.title, 80);
+    const automaticTitle = info.automaticTitle ?? null;
+    check(automaticTitle === null || automaticTitle === 'default' || Number.isSafeInteger(automaticTitle));
+    return { info: { id: info.id, title, automaticTitle, summary: text(info.summary ?? '', 2000),
+      createdAt: number(info.createdAt), updatedAt: number(info.updatedAt), memoryPolicy: info.memoryPolicy,
+      timelineId: text(info.timelineId ?? 'default', 64), timelineOrder: info.timelineOrder ?? null,
+      pinned: flag(info.pinned), archived: flag(info.archived), messageCount: messages.length,
+      ...(info.storyKey ? { storyKey: text(info.storyKey, 4000) } : {}) }, messages };
+  });
+  check(seen.has(value.activeSessionId));
+  const profile: Fields = {};
+  for (const kind of backupKinds) {
+    const input = value.profile?.[kind];
+    check(input && typeof input === 'object');
+    if (kind === 'preferences') profile[kind] = Object.fromEntries(['address', 'relationship', 'catchphrase', 'notes'].map(key => [key, text(input[key], 600)]));
+    else if (kind === 'worldbook') profile[kind] = validateBook(input, identity.characterId);
+    else profile[kind] = portable(kind, input);
+  }
+  return { format: 'desket.role', version: 1, characterId: identity.characterId, packageVersion: identity.packageVersion,
+    createdAt: number(value.createdAt), activeSessionId: value.activeSessionId as string, sessions, profile };
 }
