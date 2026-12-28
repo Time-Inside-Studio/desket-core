@@ -202,3 +202,11 @@ test('reports an interrupted streamed draft without appending it as a completed 
     role: 'assistant', incomplete: true, text: '[回复中断，未保存为成功对话]\n还没说完',
   });
 });
+
+test('a reply to an accepted message appends only the assistant using the original turn id', async () => {
+  const harness = createHarness();
+  const accepted = { id:'user-1', time:1, role:'user', channel:'desktop', turnId:'sent-1', sequence:0, text:'现在怎么样？' };
+  expect(await run(harness.ports, {accepted})).toMatchObject({ok:true});
+  expect(harness.appended[0].rows).toMatchObject([{role:'assistant',turnId:'sent-1',sequence:1}]);
+  expect(harness.appended[0].options?.contextTexts).toEqual(['你好']);
+});

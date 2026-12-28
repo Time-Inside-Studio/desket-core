@@ -1,6 +1,7 @@
 export * from './chat-session';
 export * as storyTimeline from './story-timeline';
 export * from './group-dialogue';
+export * from './im-chat';
 export * as portableProfile from './portable-profile';
 export * from './dialogue-packet';
 export * from './model-providers';

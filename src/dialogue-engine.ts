@@ -72,7 +72,7 @@ export interface DialoguePorts extends SessionHost {
   validatePresentation(text: string, presentation: unknown): void;
   localPresentation(text: string, input: string, history: History): unknown;
   publish(user: StoredMessage, assistant: Assistant, history: History | null, event: ReplyEvent): void;
-  beforeFirst?(delivery: Delivery): Promise<boolean>;
+  beforeFirst?(delivery: Delivery, assistants: Assistant[]): Promise<boolean>;
   publishBatch?(user: StoredMessage, assistants: Assistant[], history: History | null, event: ReplyEvent): void;
   remember?(user: StoredMessage, assistant: Assistant, plan: unknown, extract: boolean, session?: SessionRecord): void;
   memoryFailed?(): void;
@@ -85,6 +85,7 @@ export interface DialogueOptions {
   channel: string;
   id?: string;
   time?: number;
+  accepted?: import('./im-chat').AcceptedMessage;
   externalShared?: boolean;
   hasMedia?: boolean;
   scene?: SceneCapabilities & { key?: string };
@@ -134,8 +135,9 @@ export async function runDialogue(input: Input, options: DialogueOptions, ports:
   if (cancelled()) return cancellation;
   const store = externalShared ? null : ports.sessions();
   const session = store?.active();
-  const turnId = ports.newId();
-  const user = { id: options.id || ports.newId(), turnId, sequence: 0, time: options.time || ports.now(), channel, text, role: 'user', ...options.story,
+  const turnId = options.accepted?.turnId || ports.newId();
+  if (options.accepted && (options.accepted.role !== 'user' || options.accepted.text !== text || externalShared)) return cancellation;
+  const user = options.accepted ?? { id: options.id || ports.newId(), turnId, sequence: 0, time: options.time || ports.now(), channel, text, role: 'user', ...options.story,
     ...(input.structured ? { dialogue: input.dialogue, action: input.action } : {}) };
   const { role: _role, ...pending }: Pending & { role: string } = user;
   let streaming = true;
@@ -249,12 +251,17 @@ export async function runDialogue(input: Input, options: DialogueOptions, ports:
         ...(localMemory ? { localMemory: true } : {}),
       };
     });
-    if (plan && ports.beforeFirst) {
-      if (!await ports.beforeFirst(parts[0]) || cancelled() || store?.active().id !== session?.id) return cancel();
+    if ((plan || (options.accepted && !localOnly && !fallback)) && ports.beforeFirst) {
+      if (!await ports.beforeFirst(parts[0], assistants) || cancelled() || store?.active().id !== session?.id) return cancel();
+      assistants[0].time = ports.now();
     }
     const assistant = assistants[0];
     if (store && session) {
-      try { store.append(session.id, [user, assistant], { contextTexts: localOnly || options.story ? [null, null] : [userContext, assistant.text] }); }
+      try {
+        const context = localOnly || options.story ? [null, null] : [userContext, assistant.text];
+        store.append(session.id, options.accepted ? [assistant] : [user, assistant],
+          { contextTexts: options.accepted ? context.slice(1) : context });
+      }
       catch (error) { throw Error('聊天记录写入失败，请检查磁盘空间和资料目录权限。', { cause: error }); }
       committed = true;
       localMemory?.commit();
@@ -276,7 +283,7 @@ export async function runDialogue(input: Input, options: DialogueOptions, ports:
     ports.discard?.();
     if (cancelled()) return cancellation;
     if (committed) return { error: '对话已保存，展示时发生错误。', committed: true };
-    if (pending.draft) ports.interrupted?.(user, { id: ports.newId(), role: 'assistant', text: '[回复中断，未保存为成功对话]\n' + pending.draft,
+    if (pending.draft && !options.accepted) ports.interrupted?.(user, { id: ports.newId(), role: 'assistant', text: '[回复中断，未保存为成功对话]\n' + pending.draft,
       incomplete: true, time: ports.now(), channel });
     const canon = { version: options.canonVersion, status: 'fallback', reason: 'provider-error', sourceIds: [], kind: 'adaptation' };
     ports.fallback?.(canon);

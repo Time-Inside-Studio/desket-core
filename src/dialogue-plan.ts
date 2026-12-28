@@ -23,7 +23,7 @@ export type DialoguePlan = {
 
 export const sceneActions = ['approach', 'retreat', 'leanIn', 'peek', 'kiss'] as const;
 export type SceneCapabilities = { marks?: string[]; choices?: string[]; actions?: readonly string[] };
-export const planInstruction = '依据角色性格、情绪和用户意图决定消息条数，简短回应通常一条。需要追问、补充或演出时可用 plan，最多4个节拍。示例 ' +
+export const planInstruction = '用户连发或插话时，把相邻消息合起来理解，按最新更正自然接话，不复述已经说过的内容。依据角色性格、情绪和用户意图决定消息条数，简短回应通常一条。需要追问、补充或演出时可用 plan，最多4个节拍。示例 ' +
   '{"version":1,"continuation":"await-user","beats":[{"kind":"message","text":"等一下。"},{"kind":"message","text":"我也去！","pauseMs":600}]}。' +
   'beats 的 text 只写纯台词，使用 HEAD/BODY 格式时，表情和动作标记如 [m:neutral] 仅放在 BODY。按顺序拼接所有节拍台词必须与去掉标记的正文逐字相同。message 写台词，action 可单独演出，pause 只停顿。pauseMs 为前置等待 0–8000 毫秒，typingMs 为输入等待 0–12000 毫秒，默认均为0，interruptible 默认 true。' +
   'plan.continuation 是唯一的后续安排字段，以下六个值选一个。普通回复填 await-user，用户希望独处、明确告别或谢绝打扰填 end。' +
