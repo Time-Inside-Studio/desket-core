@@ -20,14 +20,16 @@ export function clearSession(data: MemoryData, id: string, ids: string[], remove
   const sources = new Set(ids);
   data.pending = data.pending.filter(item => {
     const row = item as Pending;
-    return row.origin?.sessionId !== id && !sources.has(row.id);
+    if (row.origin?.sessionId) return row.origin.sessionId !== id;
+    return !sources.has(row.id);
   });
   if (!removeSaved) return;
-  for (const memory of data.memories) {
-    if (memory.origin?.sessionId === id || (memory.sources.length && memory.sources.every(source => sources.has(source)))) {
-      forget(data, memory.id, ports);
-    }
-  }
+  const victims = data.memories.filter(memory =>
+    memory.origin?.sessionId
+      ? memory.origin.sessionId === id
+      : memory.sources.length > 0 && memory.sources.every(source => sources.has(source)),
+  );
+  for (const memory of victims) forget(data, memory.id, ports);
 }
 
 // Only unambiguous, whole-message commands mutate the user's journal.
@@ -126,16 +128,56 @@ export function extractionDue(data: Pick<RuntimeData, 'pending' | 'memoryPaused'
   return data.pending.length >= extractionSize && !data.memoryPaused;
 }
 
+function hasPendingOrigin(row: Pending): boolean {
+  return !!(
+    row.origin &&
+    typeof row.origin.sessionId === 'string' &&
+    row.origin.sessionId &&
+    typeof row.origin.timelineId === 'string' &&
+    row.origin.timelineId
+  );
+}
+
+function pendingGroupKey(row: Pending): string {
+  return `${row.origin!.sessionId}\0${row.origin!.timelineId}`;
+}
+
+function pendingSnapshotMatches(current: Pending, selected: Pending): boolean {
+  return (
+    current.id === selected.id &&
+    current.time === selected.time &&
+    current.text === selected.text &&
+    current.origin?.sessionId === selected.origin?.sessionId &&
+    current.origin?.timelineId === selected.origin?.timelineId &&
+    current.origin?.timelineOrder === selected.origin?.timelineOrder &&
+    current.origin?.startedAt === selected.origin?.startedAt
+  );
+}
+
 export function extractionRows(
   data: Pick<RuntimeData, 'pending'>,
   explicit: string | undefined,
   sourceId: string | undefined,
   randomId: () => string,
   now: () => number,
+  strictByOrigin = false,
 ): Pending[] {
-  return explicit
-    ? [{ id: sourceId || randomId(), text: String(explicit).slice(0, 2000), time: now() }]
-    : copy(data.pending.slice(0, extractionSize));
+  if (explicit) {
+    return [{ id: sourceId || randomId(), text: String(explicit).slice(0, 2000), time: now() }];
+  }
+  if (!strictByOrigin) return copy(data.pending.slice(0, extractionSize));
+  const first = data.pending[0];
+  if (!first) return [];
+  if (!hasPendingOrigin(first)) return copy([first]);
+  const group = pendingGroupKey(first);
+  const selected: Pending[] = [];
+  for (const row of data.pending) {
+    if (hasPendingOrigin(row) && pendingGroupKey(row) === group) {
+      selected.push(row);
+      if (selected.length >= extractionSize) break;
+    }
+  }
+  return copy(selected);
 }
 
 function pendingSourceKey(row: Pending): string {
@@ -184,10 +226,16 @@ export function applyExtraction<Event extends { enabled: boolean; memoryId?: str
   ports: MemoryPorts,
   now: () => number,
   makeEvent: (event: unknown, memoryId: string, sourceId: string | undefined) => Event,
+  verifyPending = false,
 ) {
+  const activeRows =
+    !explicit && verifyPending
+      ? rows.filter((source) => data.pending.some((current) => pendingSnapshotMatches(current, source)))
+      : rows;
+  if (!explicit && verifyPending && !activeRows.length) return [];
   const changes: string[] = [];
   for (const item of result) {
-    const source = rows.find(row => row.id === item.sourceId);
+    const source = activeRows.find((row) => row.id === item.sourceId);
     if (!source || !item.text) continue;
     const text = String(item.text);
     const previous = previousAttribute(data, text, source);
@@ -207,7 +255,9 @@ export function applyExtraction<Event extends { enabled: boolean; memoryId?: str
       } catch {}
     }
   }
-  if (!explicit) data.pending = data.pending.filter((row) => !rows.some((source) => source.id === row.id));
+  if (!explicit) {
+    data.pending = data.pending.filter((row) => !activeRows.some((source) => pendingSnapshotMatches(row, source)));
+  }
   data.memoryPaused = false;
   return changes;
 }
@@ -370,10 +420,20 @@ export async function memoryCommand<Signal, Key>(
       throw Error('请输入要记住的内容，最多2000字');
     await ports.extract(input.text, input.sourceId);
   } else if (command === 'memory:retry') {
-    c.change((data) => {
-      data.memoryPaused = false;
-    });
-    await ports.extract();
+    if (input.memoryContext !== undefined || input.revision !== undefined) {
+      if (input.memoryOwner !== ports.owner) throw Error('记忆插件入口已改变，请重新打开记忆页面。');
+      if (input.memoryContext !== c.memoryContext || input.revision !== c.store.revision)
+        throw Error('记忆或角色已改变，请刷新后再试。');
+    }
+    if (c.jobs.has('memory')) throw Error('记忆整理正在进行');
+    if (!c.store.data.routes.memory.enabled) throw Error('请先配置并启用记忆模型');
+    if (ports.consentTarget !== undefined && !onlineAllowed(c.store.data, ports.consentTarget))
+      throw Error('请在角色手记中允许在线整理');
+    if (!c.store.data.pending.length) {
+      if (c.store.data.memoryPaused) c.change((data) => { data.memoryPaused = false; });
+    } else {
+      await ports.extract();
+    }
   } else if (command === 'memory:save') {
     c.cancel('memory', 'mutation');
     c.change((data) => {

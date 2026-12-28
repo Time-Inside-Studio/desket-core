@@ -168,6 +168,7 @@ export function summary(state: {
   error: string;
   memories: number;
   events: number;
+  pendingCount: number;
   memoryPaused: boolean;
   busy: string[];
   qqEnabled: boolean;
@@ -186,6 +187,7 @@ export function summary(state: {
     error: state.error,
     memories: state.memories,
     events: state.events,
+    pendingCount: state.pendingCount,
     memoryPaused: state.memoryPaused,
     busy: state.busy,
     qqEnabled: state.qqEnabled,

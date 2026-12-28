@@ -78,6 +78,73 @@ test('extraction copies a ready batch and honors explicit source identity', () =
   ).toEqual([{ id: 'source', time: 42, text: '手动' }]);
 });
 
+test('strict extraction selects earliest group by sessionId and timelineId without reordering or merging timelineOrder', () => {
+  const originA1 = { sessionId: 'sA', timelineId: 't1', timelineOrder: 1, startedAt: 10 };
+  const originB1 = { sessionId: 'sB', timelineId: 't1', timelineOrder: 2, startedAt: 20 };
+  const originA2 = { sessionId: 'sA', timelineId: 't2', timelineOrder: 1, startedAt: 30 };
+  const data = {
+    pending: [
+      { id: 'a1', time: 300, text: 'A1', origin: originA1 },
+      { id: 'b1', time: 100, text: 'B1', origin: originB1 },
+      { id: 'a2', time: 100, text: 'A2', origin: originA1 },
+      { id: 'c1', time: 50, text: 'C1', origin: originA2 },
+      { id: 'b2', time: 110, text: 'B2', origin: originB1 },
+      { id: 'a3', time: 200, text: 'A3', origin: originA1 },
+      { id: 'b3', time: 120, text: 'B3', origin: originB1 },
+    ],
+    memoryPaused: false,
+  };
+  expect(memoryRuntime.extractionDue(data)).toBe(true);
+  const first = memoryRuntime.extractionRows(data, undefined, undefined, () => '', () => 42, true);
+  expect(first.map((row) => row.id)).toEqual(['a1', 'a2', 'a3']);
+  data.pending = data.pending.filter((row) => !first.some((s) => s.id === row.id));
+  const second = memoryRuntime.extractionRows(data, undefined, undefined, () => '', () => 42, true);
+  expect(second.map((row) => row.id)).toEqual(['b1', 'b2', 'b3']);
+  data.pending = data.pending.filter((row) => !second.some((s) => s.id === row.id));
+  const third = memoryRuntime.extractionRows(data, undefined, undefined, () => '', () => 42, true);
+  expect(third.map((row) => row.id)).toEqual(['c1']);
+
+  const capped = {
+    pending: [
+      ...Array.from({ length: 7 }, (_, i) => ({ id: 'a' + i, time: 1000 - i, text: 'A' + i, origin: originA1 })),
+      { id: 'b0', time: 1, text: 'B0', origin: originB1 },
+    ],
+    memoryPaused: false,
+  };
+  expect(
+    memoryRuntime.extractionRows(capped, undefined, undefined, () => '', () => 42, true).map((row) => row.id),
+  ).toEqual(['a0', 'a1', 'a2', 'a3', 'a4', 'a5']);
+  expect(memoryRuntime.extractionRows(capped, '手动', 'exp', () => '', () => 42, true)).toEqual([
+    { id: 'exp', time: 42, text: '手动' },
+  ]);
+});
+
+test('strict extraction isolates legacy rows without origin as single items', () => {
+  const origin = { sessionId: 'sA', timelineId: 't1', timelineOrder: 1, startedAt: 10 };
+  const data = {
+    pending: [
+      { id: 'legacy1', time: 1, text: '无来源1' },
+      { id: 'legacy2', time: 2, text: '无来源2' },
+      { id: 'a1', time: 3, text: '有来源', origin },
+    ],
+    memoryPaused: false,
+  };
+  const first = memoryRuntime.extractionRows(data, undefined, undefined, () => '', () => 42, true);
+  expect(first).toEqual([{ id: 'legacy1', time: 1, text: '无来源1' }]);
+  expect(first[0].origin).toBeUndefined();
+
+  const partialOrigin = {
+    pending: [
+      { id: 'bad1', time: 1, text: '缺会话', origin: { sessionId: '', timelineId: 't1', timelineOrder: null, startedAt: 1 } },
+      { id: 'bad2', time: 2, text: '缺会话2', origin: { sessionId: '', timelineId: 't1', timelineOrder: null, startedAt: 1 } },
+    ],
+    memoryPaused: false,
+  };
+  expect(
+    memoryRuntime.extractionRows(partialOrigin, undefined, undefined, () => '', () => 42, true).map((row) => row.id),
+  ).toEqual(['bad1']);
+});
+
 test('fusion filters timeline and rechecks revisions after asynchronous retrieval', () => {
   const rows = ['coffee', 'milk', 'later'].map((id, index) => ({
     id,

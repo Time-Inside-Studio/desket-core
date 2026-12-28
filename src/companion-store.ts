@@ -249,7 +249,17 @@ export function forget(data: MemoryData, id: string, ports: Pick<MemoryPorts, 'h
   }
   data.memories = data.memories.filter((row) => row.id !== id);
   data.deletedIds = [...deleted];
-  data.pending = data.pending.filter(row => !memory.sources.includes((row as { id: string }).id));
+  data.pending = data.pending.filter((row) => {
+    const pending = row as { id: string; origin?: MemoryOrigin };
+    if (!memory.sources.includes(pending.id)) return true;
+    if (memory.origin?.sessionId) {
+      return !(
+        pending.origin?.sessionId === memory.origin.sessionId &&
+        (memory.origin.timelineId === undefined || pending.origin?.timelineId === memory.origin.timelineId)
+      );
+    }
+    return !!pending.origin?.sessionId;
+  });
   data.events = data.events.filter(event => event.memoryId !== id || event.enabled || (event as { confirmed?: boolean }).confirmed);
   return true;
 }

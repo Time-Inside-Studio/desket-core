@@ -1,5 +1,6 @@
 import { expect, test } from 'bun:test';
-import { memoryCommand } from '../src/memory-runtime';
+import { forget, putMemory, type MemoryOrigin } from '../src/companion-store';
+import { applyExtraction, clearSession, memoryCommand } from '../src/memory-runtime';
 
 function fixture() {
   const data = { memories: [], forgotten: [], pending: [{ id: 'p', text: '待整理', time: 1 }], events: [], automaticMemory: true, memoryPaused: false, routes: { memory: { enabled: true, provider: 'chat', baseUrl: 'https://example.test' } } };
@@ -27,4 +28,180 @@ test('preview rejects stale revisions and settings clear pending', async () => {
   await memoryCommand(context, 'memory:settings', { enabled: false }, ports);
   expect(data.automaticMemory).toBe(false);
   expect(data.pending).toEqual([]);
+});
+
+test('memory:retry rejects reentrancy, stale frozen snapshot and unauthorized calls without clearing pause', async () => {
+  const { context, ports, data } = fixture();
+  let extractCalls = 0;
+  ports.extract = async () => { extractCalls++; };
+  data.memoryPaused = true;
+
+  context.jobs.set('memory', {});
+  await expect(memoryCommand(context, 'memory:retry', {}, ports)).rejects.toThrow('正在进行');
+  expect(data.memoryPaused).toBe(true);
+  expect(extractCalls).toBe(0);
+  context.jobs.clear();
+
+  await expect(
+    memoryCommand(context, 'memory:retry', { memoryOwner: 'old', memoryContext: 'context', revision: 1 }, ports),
+  ).rejects.toThrow('入口已改变');
+  await expect(
+    memoryCommand(context, 'memory:retry', { memoryOwner: 'owner', memoryContext: 'old', revision: 1 }, ports),
+  ).rejects.toThrow('已改变');
+  await expect(
+    memoryCommand(context, 'memory:retry', { memoryOwner: 'owner', memoryContext: 'context', revision: 99 }, ports),
+  ).rejects.toThrow('已改变');
+  expect(data.memoryPaused).toBe(true);
+  expect(extractCalls).toBe(0);
+
+  await expect(
+    memoryCommand(context, 'memory:retry', {}, { ...ports, consentTarget: 'target-a' }),
+  ).rejects.toThrow('允许在线整理');
+  expect(data.memoryPaused).toBe(true);
+  expect(extractCalls).toBe(0);
+
+  data.routes.memory.enabled = false;
+  await expect(
+    memoryCommand(context, 'memory:retry', {}, { ...ports, consentTarget: '' }),
+  ).rejects.toThrow('启用记忆模型');
+  expect(data.memoryPaused).toBe(true);
+  expect(extractCalls).toBe(0);
+
+  data.routes.memory.enabled = true;
+  data.pending = [];
+  data.memoryPaused = false;
+  await memoryCommand(context, 'memory:retry', { memoryOwner: 'owner', memoryContext: 'context', revision: 1 }, ports);
+  expect(extractCalls).toBe(0);
+});
+
+test('clearSession and forget match session origin before bare ID fallback for legacy rows', () => {
+  const originA: MemoryOrigin = { sessionId: 'A', timelineId: 't1', timelineOrder: 1, startedAt: 10 };
+  const originB: MemoryOrigin = { sessionId: 'B', timelineId: 't1', timelineOrder: 2, startedAt: 20 };
+  const makePorts = () => {
+    let seq = 0;
+    return {
+      hash: (text: string) => text,
+      randomId: () => 'm' + ++seq,
+      byteLength: (text: string) => new TextEncoder().encode(text).length,
+    };
+  };
+  const makeState = () => {
+    const p = makePorts();
+    const state = {
+      memories: [] as any[],
+      forgotten: [] as string[],
+      pending: [
+        { id: 'dup', text: 'A消息', time: 1, origin: originA },
+        { id: 'dup', text: 'B消息', time: 2, origin: originB },
+        { id: 'dup', text: '旧无来源', time: 3 },
+        { id: 'legacy-only', text: '旧唯一', time: 4 },
+      ] as any[],
+      events: [] as any[],
+      deletedIds: [] as string[],
+    };
+    putMemory(state, { text: 'A的记忆', origin: originA, sources: ['dup'] }, p, 1);
+    putMemory(state, { text: 'B的记忆', origin: originB, sources: ['dup'] }, p, 2);
+    putMemory(state, { text: '旧无来源记忆', sources: ['legacy-only'] }, p, 3);
+    return { state, p };
+  };
+
+  // Preserve saved memories: removes A pending + legacy matching ID, keeps B pending and all memories.
+  const keepSaved = makeState();
+  clearSession(keepSaved.state, 'A', ['dup'], false, keepSaved.p);
+  expect(keepSaved.state.pending.map((row) => [row.id, row.origin?.sessionId])).toEqual([
+    ['dup', 'B'],
+    ['legacy-only', undefined],
+  ]);
+  expect(keepSaved.state.memories.map((row) => row.text)).toEqual(['A的记忆', 'B的记忆', '旧无来源记忆']);
+
+  // Also forget saved memories: removes A and matching legacy memories/pending, preserves B pending and memory.
+  const forgetSaved = makeState();
+  clearSession(forgetSaved.state, 'A', ['dup', 'legacy-only'], true, forgetSaved.p);
+  expect(forgetSaved.state.pending.map((row) => [row.id, row.origin?.sessionId])).toEqual([['dup', 'B']]);
+  expect(forgetSaved.state.memories.map((row) => row.text)).toEqual(['B的记忆']);
+
+  // Direct forget: originated memory A only removes A pending, not B or legacy.
+  const directA = makeState();
+  forget(directA.state, directA.state.memories[0].id, directA.p);
+  expect(directA.state.pending.map((row) => [row.id, row.origin?.sessionId])).toEqual([
+    ['dup', 'B'],
+    ['dup', undefined],
+    ['legacy-only', undefined],
+  ]);
+
+  // Direct forget: legacy memory without origin only removes legacy pending, never originated B.
+  const directLegacy = makeState();
+  const legacyMem = putMemory(directLegacy.state, { text: '旧dup记忆', sources: ['dup'] }, directLegacy.p, 4)!;
+  forget(directLegacy.state, legacyMem.id, directLegacy.p);
+  expect(directLegacy.state.pending.map((row) => [row.id, row.origin?.sessionId])).toEqual([
+    ['dup', 'A'],
+    ['dup', 'B'],
+    ['legacy-only', undefined],
+  ]);
+});
+
+test('applyExtraction verifies pending snapshots and preserves concurrent additions and other-group same IDs', () => {
+  const originA: MemoryOrigin = { sessionId: 'A', timelineId: 't1', timelineOrder: 1, startedAt: 10 };
+  const originB: MemoryOrigin = { sessionId: 'B', timelineId: 't1', timelineOrder: 2, startedAt: 20 };
+  let seq = 0;
+  const ports = {
+    hash: (text: string) => text,
+    randomId: () => 'm' + ++seq,
+    byteLength: (text: string) => new TextEncoder().encode(text).length,
+  };
+  const makeEvent = () => ({ enabled: false, title: 'e', when: '2026-01-01' });
+  const state = {
+    memories: [] as any[],
+    forgotten: [] as string[],
+    pending: [
+      { id: 'a1', text: '喜欢温水', time: 1, origin: originA },
+      { id: 'a2', text: '原始文本', time: 2, origin: originA },
+      { id: 'a1', text: 'B会话同ID', time: 3, origin: originB },
+    ],
+    events: [] as any[],
+    automaticMemory: true,
+    memoryPaused: true,
+    routes: { memory: { enabled: true } },
+  };
+  const snapshot = [structuredClone(state.pending[0]), structuredClone(state.pending[1])];
+  state.pending[1].text = '已变更文本';
+  state.pending.push({ id: 'a3', text: '在途新增', time: 4, origin: originA });
+
+  applyExtraction(
+    state,
+    [
+      { text: '用户喜欢温水', sourceId: 'a1' },
+      { text: '过期提取', sourceId: 'a2' },
+    ],
+    snapshot,
+    false,
+    ports,
+    () => 10,
+    makeEvent,
+    true,
+  );
+  expect(state.memories.map((row) => row.text)).toEqual(['用户喜欢温水']);
+  expect(state.pending.map((row) => [row.id, row.origin?.sessionId, row.text])).toEqual([
+    ['a2', 'A', '已变更文本'],
+    ['a1', 'B', 'B会话同ID'],
+    ['a3', 'A', '在途新增'],
+  ]);
+  expect(state.memoryPaused).toBe(false);
+
+  // If every selected row disappeared in flight, do nothing and preserve memoryPaused.
+  state.memoryPaused = true;
+  const disappeared = [{ id: 'gone', text: '已删', time: 1, origin: originA }];
+  const changes = applyExtraction(
+    state,
+    [{ text: '不应复活', sourceId: 'gone' }],
+    disappeared,
+    false,
+    ports,
+    () => 20,
+    makeEvent,
+    true,
+  );
+  expect(changes).toEqual([]);
+  expect(state.memories.map((row) => row.text)).toEqual(['用户喜欢温水']);
+  expect(state.memoryPaused).toBe(true);
 });
