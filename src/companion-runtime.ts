@@ -169,6 +169,10 @@ export function summary(state: {
   memories: number;
   events: number;
   pendingCount: number;
+  normalPendingCount?: number;
+  issueCount?: number;
+  issueReasons?: string[];
+  issueBatch?: { count: number; reasons: string[]; snapshotHash: string } | null;
   memoryPaused: boolean;
   busy: string[];
   qqEnabled: boolean;
@@ -188,6 +192,10 @@ export function summary(state: {
     memories: state.memories,
     events: state.events,
     pendingCount: state.pendingCount,
+    ...(state.normalPendingCount !== undefined ? { normalPendingCount: state.normalPendingCount } : {}),
+    ...(state.issueCount !== undefined ? { issueCount: state.issueCount } : {}),
+    ...(state.issueReasons !== undefined ? { issueReasons: state.issueReasons } : {}),
+    ...(state.issueBatch !== undefined ? { issueBatch: state.issueBatch } : {}),
     memoryPaused: state.memoryPaused,
     busy: state.busy,
     qqEnabled: state.qqEnabled,

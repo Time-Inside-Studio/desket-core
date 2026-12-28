@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test';
 import { forget, putMemory, type MemoryOrigin } from '../src/companion-store';
-import { applyExtraction, clearSession, memoryCommand } from '../src/memory-runtime';
+import { applyExtraction, clearSession, memoryCommand, issueBatchSummary } from '../src/memory-runtime';
 
 function fixture() {
   const data = { memories: [], forgotten: [], pending: [{ id: 'p', text: '待整理', time: 1 }], events: [], automaticMemory: true, memoryPaused: false, routes: { memory: { enabled: true, provider: 'chat', baseUrl: 'https://example.test' } } };
@@ -204,4 +204,52 @@ test('applyExtraction verifies pending snapshots and preserves concurrent additi
   expect(changes).toEqual([]);
   expect(state.memories.map((row) => row.text)).toEqual(['用户喜欢温水']);
   expect(state.memoryPaused).toBe(true);
+});
+
+test('memory:discard-issues removes only frozen selected issue rows and never touches normal rows, memories or pause', async () => {
+  const { context, ports, data } = fixture();
+  const originA: MemoryOrigin = { sessionId: 'A', timelineId: 't1', timelineOrder: 1, startedAt: 10 };
+  const originB: MemoryOrigin = { sessionId: 'B', timelineId: 't1', timelineOrder: 2, startedAt: 20 };
+  (context as any).memorySession = () => ({ id: 'A', timelineId: 't1', timelineOrder: 1, createdAt: 10, memoryPolicy: 'timeline' });
+  (data as any).memories = [{ id: 'm1', text: '已有记忆', fingerprint: '已有记忆', topics: [], importance: 50, sources: ['x'], pinned: false, created: 1, updated: 1, mentions: 0 }];
+  data.memoryPaused = true;
+  data.pending = [
+    { id: 'n1', text: '正常消息', time: 1, origin: originA },
+    { id: 'i1', text: '异常A1', time: 2, origin: originA, issue: 'invalid-quote' },
+    { id: 'i2', text: '异常A2', time: 3, origin: originA, issue: 'invalid-event' },
+    { id: 'ib', text: '异常B1', time: 4, origin: originB, issue: 'unattributable' },
+  ] as any;
+  const summary = issueBatchSummary(data, true, ports.memory.hash);
+  expect(summary.count).toBe(2);
+  expect(summary.reasons).toEqual(['invalid-quote', 'invalid-event']);
+
+  // Stale revision or wrong snapshot hash is rejected with zero mutations.
+  await expect(
+    memoryCommand(context, 'memory:discard-issues', { memoryOwner: 'owner', memoryContext: 'context', revision: 99, snapshotHash: summary.snapshotHash }, ports),
+  ).rejects.toThrow('已改变');
+  await expect(
+    memoryCommand(context, 'memory:discard-issues', { memoryOwner: 'owner', memoryContext: 'context', revision: 1, snapshotHash: 'wrong' }, ports),
+  ).rejects.toThrow('已改变');
+  expect(data.pending).toHaveLength(4);
+
+  // Matching frozen snapshot removes ONLY A's two issue rows; keeps normal row, B's issue row, memories and memoryPaused.
+  await memoryCommand(context, 'memory:discard-issues', { memoryOwner: 'owner', memoryContext: 'context', revision: 1, snapshotHash: summary.snapshotHash }, ports);
+  expect(data.pending.map((row: any) => row.id)).toEqual(['n1', 'ib']);
+  expect(data.memories).toHaveLength(1);
+  expect(data.memoryPaused).toBe(true);
+});
+
+test('route:test fails on unattributable or invalid extraction outcome instead of reporting success', async () => {
+  const { context, ports } = fixture();
+  (context.moodRoutes as any).extractOutcome = async () => ({
+    kind: 'unattributable',
+    explicitEmpty: false,
+    candidates: [],
+    failedSources: [],
+    unattributable: true,
+    unattributableReason: 'invalid-source',
+  });
+  await expect(
+    memoryCommand(context, 'route:test', { role: 'memory', provider: 'chat', baseUrl: 'https://example.test', model: 'm' }, ports),
+  ).rejects.toThrow();
 });

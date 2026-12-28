@@ -1,8 +1,19 @@
-import { classify, forget, putMemory, type MemoryOrigin, type MemoryData, type MemoryInput, type MemoryPorts } from './companion-store';
+import {
+  classify,
+  forget,
+  putMemory,
+  memoryIssueCodes,
+  type MemoryIssueCode,
+  type MemoryOrigin,
+  type MemoryData,
+  type MemoryInput,
+  type MemoryPorts,
+} from './companion-store';
+import type { MemoryExtractionOutcome } from './model-routes';
 import { visible } from './memory-recall';
 import { copy } from './snapshot-value';
 
-type Pending = { origin?: MemoryOrigin; id: string; text: string; time: number };
+type Pending = { origin?: MemoryOrigin; id: string; text: string; time: number; issue?: MemoryIssueCode };
 type RuntimeData = Omit<MemoryData, 'pending'> & {
   pending: Pending[];
   automaticMemory: boolean;
@@ -123,9 +134,29 @@ export function settings(data: MemoryData & { automaticMemory: boolean; memoryPa
 }
 
 const extractionSize = 6;
+const protocolFailureCodes = new Set<string>(memoryIssueCodes);
+
+export function isProtocolFailureCode(code: unknown): code is MemoryIssueCode {
+  return typeof code === 'string' && protocolFailureCodes.has(code);
+}
+
+export function isExternalMemoryFailure(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false;
+  const code = (error as { code?: unknown }).code;
+  if (isProtocolFailureCode(code)) return true;
+  if (typeof code === 'string' && /^(?:ECONN|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|EPIPE|EHOSTUNREACH|ABORT_ERR|TIMEOUT|HTTP_)/.test(code)) {
+    return true;
+  }
+  const name = (error as { name?: unknown }).name;
+  if (name === 'AbortError' || name === 'TimeoutError') return true;
+  const message = (error as { message?: unknown }).message;
+  if (typeof message !== 'string') return false;
+  return /已取消|超时|网络|连接|未授权|密钥|权限|额度|路径或模型|返回|过大|停用|正在进行|允许在线整理|启用记忆模型|记忆模型|HTTP\s*\d{3}|fetch failed/i.test(message);
+}
 
 export function extractionDue(data: Pick<RuntimeData, 'pending' | 'memoryPaused'>): boolean {
-  return data.pending.length >= extractionSize && !data.memoryPaused;
+  if (data.memoryPaused) return false;
+  return data.pending.filter((row) => !row.issue).length >= extractionSize;
 }
 
 function hasPendingOrigin(row: Pending): boolean {
@@ -147,12 +178,15 @@ function pendingSnapshotMatches(current: Pending, selected: Pending): boolean {
     current.id === selected.id &&
     current.time === selected.time &&
     current.text === selected.text &&
+    current.issue === selected.issue &&
     current.origin?.sessionId === selected.origin?.sessionId &&
     current.origin?.timelineId === selected.origin?.timelineId &&
     current.origin?.timelineOrder === selected.origin?.timelineOrder &&
     current.origin?.startedAt === selected.origin?.startedAt
   );
 }
+
+export type ExtractionMode = 'auto' | 'normal' | 'issue';
 
 export function extractionRows(
   data: Pick<RuntimeData, 'pending'>,
@@ -161,23 +195,65 @@ export function extractionRows(
   randomId: () => string,
   now: () => number,
   strictByOrigin = false,
+  mode: ExtractionMode = 'normal',
 ): Pending[] {
   if (explicit) {
     return [{ id: sourceId || randomId(), text: String(explicit).slice(0, 2000), time: now() }];
   }
-  if (!strictByOrigin) return copy(data.pending.slice(0, extractionSize));
-  const first = data.pending[0];
+  const pool = mode === 'issue'
+    ? data.pending.filter((row) => !!row.issue)
+    : data.pending.filter((row) => !row.issue);
+  if (!strictByOrigin) return copy(pool.slice(0, extractionSize));
+  const first = pool[0];
   if (!first) return [];
   if (!hasPendingOrigin(first)) return copy([first]);
   const group = pendingGroupKey(first);
   const selected: Pending[] = [];
-  for (const row of data.pending) {
+  for (const row of pool) {
     if (hasPendingOrigin(row) && pendingGroupKey(row) === group) {
       selected.push(row);
       if (selected.length >= extractionSize) break;
     }
   }
   return copy(selected);
+}
+
+export function issueBatchSummary(
+  data: Pick<RuntimeData, 'pending'>,
+  strictByOrigin: boolean,
+  hash: (value: string) => string,
+): { count: number; reasons: MemoryIssueCode[]; snapshotHash: string } {
+  const rows = extractionRows(data, undefined, undefined, () => '', () => 0, strictByOrigin, 'issue');
+  if (!rows.length) return { count: 0, reasons: [], snapshotHash: '' };
+  const reasons = [...new Set(rows.map((row) => row.issue).filter((issue): issue is MemoryIssueCode => !!issue))];
+  const fingerprint = JSON.stringify(
+    rows.map((row) => [
+      row.id,
+      row.time,
+      row.text,
+      row.issue ?? null,
+      row.origin?.sessionId ?? null,
+      row.origin?.timelineId ?? null,
+      row.origin?.timelineOrder ?? null,
+      row.origin?.startedAt ?? null,
+    ]),
+  );
+  return { count: rows.length, reasons, snapshotHash: hash(fingerprint) };
+}
+
+export function markPendingIssue(
+  data: Pick<RuntimeData, 'pending'>,
+  targets: Pending[],
+  reason: MemoryIssueCode | Map<string, MemoryIssueCode>,
+): number {
+  let updated = 0;
+  for (const row of data.pending) {
+    const matched = targets.find((source) => pendingSnapshotMatches(row, source));
+    if (!matched) continue;
+    row.issue = typeof reason === 'string' ? reason : (reason.get(matched.id) ?? 'unattributable');
+    updated++;
+  }
+  return updated;
 }
 
 function pendingSourceKey(row: Pending): string {
@@ -216,6 +292,195 @@ export function recordChat(
     data.pending.push({ id: row.id, text: row.text, time: row.time, ...(row.origin ? { origin: row.origin } : {}) });
   }
   return unique.length;
+}
+
+export type ApplyExtractionResult = {
+  status: 'empty' | 'saved' | 'partial' | 'invalid-all' | 'unattributable' | 'stale' | 'blocked-forgotten';
+  changes: string[];
+  addedCount: number;
+  updatedCount: number;
+  blockedCount: number;
+  eventAddedCount: number;
+  eventDroppedLimitCount: number;
+  failedCount: number;
+  failedReasons: MemoryIssueCode[];
+};
+
+const emptyApplyResult = (
+  status: ApplyExtractionResult['status'],
+  failedCount = 0,
+  failedReasons: MemoryIssueCode[] = [],
+): ApplyExtractionResult => ({
+  status,
+  changes: [],
+  addedCount: 0,
+  updatedCount: 0,
+  blockedCount: 0,
+  eventAddedCount: 0,
+  eventDroppedLimitCount: 0,
+  failedCount,
+  failedReasons,
+});
+
+export function applyExtractionOutcome<Event extends { enabled: boolean; memoryId?: string; title: string; when: string }>(
+  data: Omit<RuntimeData, 'events'> & { events: Event[] },
+  outcome: MemoryExtractionOutcome,
+  rows: Pending[],
+  explicit: boolean,
+  ports: MemoryPorts,
+  now: () => number,
+  makeEvent: (event: unknown, memoryId: string, sourceId: string | undefined) => Event,
+  options: { verifyPending?: boolean; clearPauseOnApply?: boolean } = {},
+): ApplyExtractionResult {
+  const verifyPending = options.verifyPending === true;
+  const activeRows =
+    !explicit && verifyPending
+      ? rows.filter((source) => data.pending.some((current) => pendingSnapshotMatches(current, source)))
+      : rows;
+  if (!explicit && verifyPending && !activeRows.length) {
+    return emptyApplyResult('stale');
+  }
+
+  if (outcome.unattributable || outcome.kind === 'unattributable') {
+    const reason: MemoryIssueCode = outcome.unattributableReason ?? 'unattributable';
+    if (!explicit) markPendingIssue(data, activeRows, reason);
+    return emptyApplyResult('unattributable', activeRows.length, [reason]);
+  }
+
+  if (outcome.explicitEmpty || outcome.kind === 'empty') {
+    if (!explicit) {
+      data.pending = data.pending.filter((row) => !activeRows.some((source) => pendingSnapshotMatches(row, source)));
+      if (options.clearPauseOnApply) data.memoryPaused = false;
+    }
+    return emptyApplyResult('empty');
+  }
+
+  const activeIds = new Set(activeRows.map((row) => row.id));
+  const failedBySource = new Map<string, MemoryIssueCode>();
+  for (const issue of outcome.failedSources) {
+    if (activeIds.has(issue.sourceId) && !failedBySource.has(issue.sourceId)) {
+      failedBySource.set(issue.sourceId, issue.reason);
+    }
+  }
+
+  // Pre-validate every candidate's event before writing any memory for that source.
+  const preparedEvents = new Map<object, Event>();
+  for (const candidate of outcome.candidates) {
+    if (!activeIds.has(candidate.sourceId) || failedBySource.has(candidate.sourceId)) continue;
+    if (candidate.event !== undefined && candidate.event !== null) {
+      try {
+        preparedEvents.set(candidate, makeEvent(candidate.event, 'validate-only', candidate.sourceId));
+      } catch {
+        failedBySource.set(candidate.sourceId, 'invalid-event');
+      }
+    }
+  }
+
+  if (outcome.kind === 'invalid-all' || (outcome.candidates.length > 0 && failedBySource.size >= activeIds.size)) {
+    const reasons = [...new Set(failedBySource.values())];
+    const fallbackReason: MemoryIssueCode = reasons[0] ?? 'unattributable';
+    if (!explicit) {
+      const reasonMap = new Map<string, MemoryIssueCode>();
+      for (const row of activeRows) reasonMap.set(row.id, failedBySource.get(row.id) ?? fallbackReason);
+      markPendingIssue(data, activeRows, reasonMap);
+    }
+    return emptyApplyResult('invalid-all', activeRows.length, reasons.length ? reasons : [fallbackReason]);
+  }
+
+  const rowOrder = new Map(activeRows.map((row, index) => [row.id, index]));
+  const ordered = outcome.candidates
+    .filter((candidate) => activeIds.has(candidate.sourceId) && !failedBySource.has(candidate.sourceId))
+    .slice()
+    .sort((left, right) => (rowOrder.get(left.sourceId) ?? 0) - (rowOrder.get(right.sourceId) ?? 0));
+
+  const seenPerSource = new Set<string>();
+  const changes: string[] = [];
+  let addedCount = 0;
+  let updatedCount = 0;
+  let blockedCount = 0;
+  let eventAddedCount = 0;
+  let eventDroppedLimitCount = 0;
+
+  for (const item of ordered) {
+    const source = activeRows[rowOrder.get(item.sourceId)!];
+    if (!source || !item.text) continue;
+    const text = String(item.text).trim();
+    if (!text) continue;
+    const dedupKey = `${source.id}\0${text.normalize('NFKC')}`;
+    if (seenPerSource.has(dedupKey)) continue;
+    seenPerSource.add(dedupKey);
+
+    const previous = previousAttribute(data, text, source);
+    const review = requiresReview(text + ' ' + source.text) || !!(previous?.pinned || previous?.confirmed);
+    const memory = putMemory(
+      data,
+      {
+        text,
+        topics: item.topics,
+        importance: item.importance,
+        kind: item.kind,
+        origin: source.origin,
+        sources: [source.id],
+        pinned: explicit,
+        explicit: explicit && !review,
+        supersedes: previous?.id,
+        review,
+      },
+      ports,
+      now(),
+    );
+    if (!memory) {
+      blockedCount++;
+      continue;
+    }
+    if (!memory.mentions) {
+      classify(memory, item.kind, source.time);
+      changes.push(memory.id);
+      addedCount++;
+    } else {
+      updatedCount++;
+    }
+    if (!memory.review && preparedEvents.has(item)) {
+      if (data.events.length < 200) {
+        const event = makeEvent(item.event, memory.id, source.id);
+        if (!data.events.some((old) => old.title === event.title && old.when === event.when)) {
+          data.events.push(event);
+          eventAddedCount++;
+        }
+      } else {
+        eventDroppedLimitCount++;
+      }
+    }
+  }
+
+  if (!explicit) {
+    const failedRows = activeRows.filter((row) => failedBySource.has(row.id));
+    const completedRows = activeRows.filter((row) => !failedBySource.has(row.id));
+    if (failedRows.length) markPendingIssue(data, failedRows, failedBySource);
+    if (completedRows.length) {
+      data.pending = data.pending.filter((row) => !completedRows.some((source) => pendingSnapshotMatches(row, source)));
+    }
+    if (options.clearPauseOnApply) data.memoryPaused = false;
+  }
+
+  const failedReasons = [...new Set(failedBySource.values())];
+  const status: ApplyExtractionResult['status'] =
+    failedBySource.size > 0
+      ? 'partial'
+      : addedCount === 0 && updatedCount === 0 && blockedCount > 0
+        ? 'blocked-forgotten'
+        : 'saved';
+  return {
+    status,
+    changes,
+    addedCount,
+    updatedCount,
+    blockedCount,
+    eventAddedCount,
+    eventDroppedLimitCount,
+    failedCount: failedBySource.size,
+    failedReasons,
+  };
 }
 
 export function applyExtraction<Event extends { enabled: boolean; memoryId?: string; title: string; when: string }>(
@@ -265,17 +530,19 @@ export function applyExtraction<Event extends { enabled: boolean; memoryId?: str
 export async function extractMemory<Config, Result>(ports: {
   enabled: boolean;
   busy: boolean;
+  explicit?: boolean;
   config: Config;
   rows(): Pending[];
-  request(config: Config, rows: Pending[]): Promise<Result>;
+  request(config: Config, rows: Pending[]): Promise<Result | null>;
   live(): boolean;
   epoch(): number;
   clearedVersion(): number;
   cancelReason(): string | undefined;
-  apply(result: Result, rows: Pending[]): void;
+  apply(result: Result, rows: Pending[]): unknown;
   pause(): void;
+  markFailed?(rows: Pending[], code: MemoryIssueCode): void;
   sync(): void;
-}): Promise<void> {
+}): Promise<unknown> {
   if (!ports.enabled) throw Error('请先配置并启用记忆模型');
   if (ports.busy) throw Error('记忆整理正在进行');
   const rows = ports.rows();
@@ -284,16 +551,25 @@ export async function extractMemory<Config, Result>(ports: {
     cleared = ports.clearedVersion();
   try {
     const result = await ports.request(ports.config, rows);
+    if (result === null || result === undefined) return;
     if (!ports.live() || version !== ports.epoch()) return;
-    ports.apply(result, rows);
+    const applied = ports.apply(result, rows);
     ports.sync();
+    return applied;
   } catch (error) {
     if (
+      !ports.explicit &&
       ports.live() &&
       cleared === ports.clearedVersion() &&
       (version === ports.epoch() || ports.cancelReason() === 'manual')
-    )
-      ports.pause();
+    ) {
+      const code = (error as { code?: unknown } | null)?.code;
+      if (ports.markFailed && isProtocolFailureCode(code) && ports.cancelReason() !== 'manual') {
+        ports.markFailed(rows, code);
+      } else {
+        ports.pause();
+      }
+    }
     throw error;
   }
 }
@@ -333,6 +609,7 @@ type CommandContext<Signal, Key> = {
   moodRoutes: {
     listModels(config: RouteConfig, key: Key, signal: Signal): Promise<unknown>;
     extract(config: RouteConfig, key: Key, rows: Pending[], signal: Signal): Promise<unknown>;
+    extractOutcome?(config: RouteConfig, key: Key, rows: Pending[], signal: Signal): Promise<MemoryExtractionOutcome>;
   };
   cancel(role: string, reason?: string): void;
   change(callback: (data: CommandData) => void): void;
@@ -418,7 +695,12 @@ export async function memoryCommand<Signal, Key>(
   } else if (command === 'memory:remember') {
     if (typeof input.text !== 'string' || input.text.length > 2000 || !input.text.trim())
       throw Error('请输入要记住的内容，最多2000字');
-    await ports.extract(input.text, input.sourceId);
+    const result = await ports.extract(input.text, input.sourceId);
+    if (result && typeof result === 'object' && 'status' in result) {
+      if (c.memoryEngine) c.memoryEngine.sync(c.roleId, c.store);
+      const view = c.view();
+      return view && typeof view === 'object' ? { ...(view as Record<string, unknown>), rememberResult: result } : view;
+    }
   } else if (command === 'memory:retry') {
     if (input.memoryContext !== undefined || input.revision !== undefined) {
       if (input.memoryOwner !== ports.owner) throw Error('记忆插件入口已改变，请重新打开记忆页面。');
@@ -434,6 +716,20 @@ export async function memoryCommand<Signal, Key>(
     } else {
       await ports.extract();
     }
+  } else if (command === 'memory:discard-issues') {
+    if (input.memoryOwner !== ports.owner) throw Error('记忆插件入口已改变，请重新打开记忆页面。');
+    if (input.memoryContext !== c.memoryContext || input.revision !== c.store.revision)
+      throw Error('记忆或角色已改变，请刷新后再试。');
+    if (c.jobs.has('memory')) throw Error('记忆整理正在进行');
+    const strictByOrigin = typeof c.memorySession === 'function';
+    const current = issueBatchSummary(c.store.data, strictByOrigin, ports.memory.hash);
+    if (!current.count || typeof input.snapshotHash !== 'string' || input.snapshotHash !== current.snapshotHash)
+      throw Error('记忆或角色已改变，请刷新后再试。');
+    const selected = extractionRows(c.store.data, undefined, undefined, ports.memory.randomId, ports.now, strictByOrigin, 'issue');
+    c.cancel('memory', 'mutation');
+    c.change((data) => {
+      data.pending = data.pending.filter((row) => !selected.some((source) => pendingSnapshotMatches(row, source)));
+    });
   } else if (command === 'memory:save') {
     c.cancel('memory', 'mutation');
     c.change((data) => {
@@ -490,20 +786,29 @@ export async function memoryCommand<Signal, Key>(
     if (config.provider === 'jev') throw Error('记忆整理需要文本生成模型');
     if (!config.baseUrl) throw Error('请填写接口地址');
     const start = ports.now(),
+      probeRows: Pending[] = [{ id: 'probe', text: '我喜欢喝温水。', time: ports.now() }],
       result = await ports.track(() =>
         c.job('memory', (jobSignal) =>
           command === 'route:models'
             ? c.moodRoutes.listModels(config, key, jobSignal)
-            : c.moodRoutes.extract(
-                config,
-                key,
-                [{ id: 'probe', text: '我喜欢喝温水。', time: ports.now() }],
-                jobSignal,
-              ),
+            : c.moodRoutes.extractOutcome
+              ? c.moodRoutes.extractOutcome(config, key, probeRows, jobSignal)
+              : c.moodRoutes.extract(config, key, probeRows, jobSignal),
         ),
       );
     if (!ports.live()) throw Error('记忆插件已停用');
-    return command === 'route:models' ? result : { latencyMs: ports.now() - start };
+    if (command === 'route:test') {
+      if (result === null || result === undefined) throw Error('该分区正在请求，请先取消');
+      if (typeof result === 'object' && 'kind' in result && 'unattributable' in result) {
+        const outcome = result as MemoryExtractionOutcome;
+        if (outcome.kind !== 'complete' && outcome.kind !== 'empty') {
+          const code = outcome.unattributableReason ?? outcome.failedSources[0]?.reason ?? 'invalid-memory';
+          throw Object.assign(new Error('记忆模型返回的协议结果无效'), { code });
+        }
+      }
+      return { latencyMs: ports.now() - start };
+    }
+    return result;
   } else throw Error('未知记忆操作');
   if (c.memoryEngine) c.memoryEngine.sync(c.roleId, c.store);
   return c.view();

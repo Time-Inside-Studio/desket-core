@@ -3,6 +3,7 @@ import { modelProviders, outputMode } from '../src/model-providers';
 import { encodeModelRequest, decodeModelResponse, ModelStream, modelCodec, validateModelSampling } from '../src/model-wire';
 import { structuredDialogue } from '../src/structured-dialogue';
 import { DialoguePrefix } from '../src/dialogue-stream';
+import { memoryEnvelope, memoryCandidates, evaluateMemoryExtraction } from '../src/model-routes';
 
 const moods = [{id:'neutral'}];
 const messages = [{role:'system',content:'rules'},{role:'user',content:'test'}];
@@ -145,4 +146,136 @@ test('streamed tool inputs stay separate from dialogue text', () => {
   ];
   expect(events.map(event=>decoder.push(event)).join('')).toBe('');
   expect(decoder.result().choices[0].message.tool_calls[0].function.arguments).toBe('{"query":"首日"}');
+});
+
+const memoryValid = (schema: string, value: any) => {
+  if (schema === 'memoryEnvelope') {
+    return !!value && typeof value === 'object' && !Array.isArray(value) && Array.isArray(value.memories) && value.memories.length <= 12;
+  }
+  if (schema === 'memoryCandidate') {
+    return !!value && typeof value === 'object' && !Array.isArray(value) && typeof value.text === 'string' && value.text.length <= 600 && typeof value.quote === 'string';
+  }
+  return false;
+};
+
+test('memoryEnvelope rejects truncated/refused responses even when body is valid empty array, allows missing finish_reason', () => {
+  // Explicit finish_reason=length with valid empty array must still be rejected.
+  expect(() =>
+    memoryEnvelope({ choices: [{ finish_reason: 'length', message: { content: '{"memories":[]}' } }] }, memoryValid),
+  ).toThrow();
+  try {
+    memoryEnvelope({ choices: [{ finish_reason: 'length', message: { content: '{"memories":[]}' } }] }, memoryValid);
+  } catch (error: any) {
+    expect(error.code).toBe('truncated');
+  }
+  // Same body without finish_reason succeeds for compatible providers.
+  expect(memoryEnvelope({ choices: [{ message: { content: '{"memories":[]}' } }] }, memoryValid)).toEqual({ memories: [] });
+  // content_filter and refusal are rejected.
+  expect(() =>
+    memoryEnvelope({ choices: [{ finish_reason: 'content_filter', message: { content: '{"memories":[]}' } }] }, memoryValid),
+  ).toThrow();
+  expect(() =>
+    memoryEnvelope({ choices: [{ finish_reason: 'stop', message: { refusal: 'no', content: '{"memories":[]}' } }] }, memoryValid),
+  ).toThrow();
+});
+
+test('evaluateMemoryExtraction reports full outcome before filtering, preserves row order, and strips untrusted flags', () => {
+  const rows = [
+    { id: 'a', text: '我喜欢喝温水', time: 1 },
+    { id: 'b', text: '我养了一只猫叫雪球', time: 2 },
+    { id: 'c', text: '我生日是11月1日', time: 3 },
+  ];
+
+  // Explicit empty array.
+  const empty = evaluateMemoryExtraction({ memories: [] }, rows, memoryValid);
+  expect(empty).toMatchObject({ kind: 'empty', explicitEmpty: true, candidates: [], failedSources: [], unattributable: false });
+
+  // Non-array / missing envelope.
+  expect(evaluateMemoryExtraction({ memories: 'not-array' }, rows, memoryValid)).toMatchObject({
+    kind: 'unattributable',
+    unattributable: true,
+    candidates: [],
+  });
+
+  // Mixed unknown ID makes the whole batch unattributable (zero candidates).
+  const mixedUnknown = evaluateMemoryExtraction(
+    {
+      memories: [
+        { sourceId: 'a', text: '用户喜欢喝温水', quote: '喜欢喝温水' },
+        { sourceId: 'assistant', text: '虚构', quote: '温水' },
+      ],
+    },
+    rows,
+    memoryValid,
+  );
+  expect(mixedUnknown.kind).toBe('unattributable');
+  expect(mixedUnknown.unattributable).toBe(true);
+  expect(mixedUnknown.candidates).toEqual([]);
+
+  // Legacy memoryCandidates array contract keeps filtering valid entries individually.
+  const legacy = memoryCandidates(
+    {
+      memories: [
+        { sourceId: 'a', text: '用户喜欢喝温水', quote: '喜欢喝温水', importance: 60 },
+        { sourceId: 'assistant', text: '虚构', quote: '温水' },
+        { sourceId: 'a', text: '无证据', quote: '火星' },
+      ],
+    },
+    rows,
+    memoryValid,
+  );
+  expect(legacy).toHaveLength(1);
+  expect(legacy[0].text).toBe('用户喜欢喝温水');
+
+  // Ambiguous duplicate IDs in batch rows -> unattributable.
+  const dupRows = [
+    { id: 'dup', text: '第一条', time: 1 },
+    { id: 'dup', text: '第二条', time: 2 },
+  ];
+  expect(
+    evaluateMemoryExtraction({ memories: [{ sourceId: 'dup', text: '第一条', quote: '第一条' }] }, dupRows, memoryValid),
+  ).toMatchObject({ kind: 'unattributable', unattributable: true, candidates: [] });
+
+  // Partial: C and A returned reversed, B has 1 valid + 1 invalid (bad event).
+  // A and C commit in original row order (A then C); ALL of B is held back!
+  const partial = evaluateMemoryExtraction(
+    {
+      memories: [
+        {
+          sourceId: 'c',
+          text: '用户生日是11月1日',
+          quote: '生日是11月1日',
+          event: { title: '生日', when: '2026-11-01T09:00', annual: true },
+          origin: { sessionId: 'evil' },
+          confirmed: true,
+          explicit: true,
+          pinned: true,
+        },
+        { sourceId: 'b', text: '用户养了猫叫雪球', quote: '养了一只猫叫雪球' },
+        { sourceId: 'b', text: '无效事件', quote: '雪球', event: { title: '坏', when: '2026-02-30T09:00' } },
+        { sourceId: 'a', text: '用户喜欢喝温水', quote: '喜欢喝温水', event: null, importance: 70, kind: 'preference', topics: ['饮水'] },
+      ],
+    },
+    rows,
+    memoryValid,
+  );
+  expect(partial.kind).toBe('partial');
+  expect(partial.candidates.map((item) => item.sourceId)).toEqual(['a', 'c']);
+  expect(partial.failedSources).toEqual([{ sourceId: 'b', reason: 'invalid-event' }]);
+  // Untrusted model-provided authority flags stripped.
+  expect((partial.candidates[1] as any).origin).toBeUndefined();
+  expect((partial.candidates[1] as any).confirmed).toBeUndefined();
+  expect((partial.candidates[1] as any).explicit).toBeUndefined();
+  expect((partial.candidates[1] as any).pinned).toBeUndefined();
+  // event: null accepted and omitted.
+  expect(partial.candidates[0].event).toBeUndefined();
+
+  // Invalid optional fields reject the source.
+  const badField = evaluateMemoryExtraction(
+    { memories: [{ sourceId: 'a', text: '用户喜欢喝温水', quote: '喜欢喝温水', importance: 150 }] },
+    rows,
+    memoryValid,
+  );
+  expect(badField.kind).toBe('invalid-all');
+  expect(badField.failedSources).toEqual([{ sourceId: 'a', reason: 'invalid-field' }]);
 });

@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test';
 import { afterChat, canRecordUsage, cancel, clearPending, recordUsage, runJob, trackJob } from '../src/companion-runtime';
-import { extractMemory } from '../src/memory-runtime';
+import { extractMemory, isExternalMemoryFailure } from '../src/memory-runtime';
 
 test('job lifecycle tracks success and clears its registration', async () => {
   const state = {
@@ -140,4 +140,49 @@ test('afterChat forwards optional batch once while updating lastChat once', () =
   expect(changes).toBe(1);
   expect(data.proactive.lastChat).toBe(42);
   expect(calls).toEqual([{ user: batch[1], successful: true, batch }]);
+});
+
+test('extractMemory treats null busy job as not acquired and marks protocol errors instead of global pause', async () => {
+  let applied = 0,
+    paused = 0,
+    synced = 0;
+  const marked: { rows: { id: string }[]; code: string }[] = [];
+  const base = {
+    enabled: true,
+    busy: false,
+    config: {},
+    rows: () => [{ id: '1', text: 'hello', time: 0 }],
+    live: () => true,
+    epoch: () => 1,
+    clearedVersion: () => 0,
+    cancelReason: () => undefined,
+    apply: () => { applied++; },
+    pause: () => { paused++; },
+    markFailed: (rows: { id: string }[], code: string) => { marked.push({ rows, code }); },
+    sync: () => { synced++; },
+  };
+
+  // Busy job returning null -> do nothing (no apply, no pause, no markFailed, no sync).
+  await extractMemory({ ...base, request: async () => null });
+  expect({ applied, paused, marked: marked.length, synced }).toEqual({ applied: 0, paused: 0, marked: 0, synced: 0 });
+
+  // Protocol error (truncated) -> marks batch instead of global pause.
+  const truncated = Object.assign(new Error('truncated'), { code: 'truncated' });
+  await expect(extractMemory({ ...base, request: async () => { throw truncated; } })).rejects.toThrow('truncated');
+  expect(paused).toBe(0);
+  expect(marked).toEqual([{ rows: [{ id: '1', text: 'hello', time: 0 }], code: 'truncated' }]);
+  expect(isExternalMemoryFailure(truncated)).toBe(true);
+  expect(isExternalMemoryFailure(new TypeError('bug'))).toBe(false);
+
+  // Explicit remember failure does not pause or mark pending queue.
+  marked.length = 0;
+  await expect(
+    extractMemory({
+      ...base,
+      explicit: true,
+      request: async () => { throw new Error('network down'); },
+    }),
+  ).rejects.toThrow('network down');
+  expect(paused).toBe(0);
+  expect(marked).toEqual([]);
 });

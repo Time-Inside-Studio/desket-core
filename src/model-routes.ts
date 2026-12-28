@@ -4,6 +4,9 @@ import { modelPrompts } from './model-prompts';
 import { planningLimit, planningTimeout } from './generation-limits';
 import { instruction as inputInstruction } from './chat-input';
 import { instruction as appearanceInstruction } from './appearance-meaning';
+import { memoryKinds, type MemoryIssueCode } from './companion-store';
+import { parse as parseEvent } from './important-events';
+import { copy } from './snapshot-value';
 
 type MoodService = { validate: (value: any) => any };
 type AppearanceService = { decode: (value: unknown) => any };
@@ -665,18 +668,242 @@ function memoryBody(config: any, rows: any[], today: string) {
     ],
   };
 }
+export type MemoryExtractionCandidate = {
+  sourceId: string;
+  text: string;
+  quote: string;
+  topics?: string[];
+  importance?: number;
+  kind?: string;
+  event?: Record<string, unknown>;
+};
+
+export type MemoryRowIssue = {
+  sourceId: string;
+  reason: MemoryIssueCode;
+};
+
+export type MemoryExtractionOutcome = {
+  kind: 'empty' | 'complete' | 'partial' | 'invalid-all' | 'unattributable';
+  explicitEmpty: boolean;
+  candidates: MemoryExtractionCandidate[];
+  failedSources: MemoryRowIssue[];
+  unattributable: boolean;
+  unattributableReason?: MemoryIssueCode;
+};
+
+const eventChannels = new Set(['desktop', 'qq', 'both']);
+
+function isPlainRecord(value: unknown): value is Record<string, any> {
+  return !!value && typeof value === 'object' && !Array.isArray(value);
+}
+
+function validEventPayload(value: unknown): boolean {
+  if (!isPlainRecord(value)) return false;
+  if (typeof value.title !== 'string' || !value.title.trim() || value.title.length > 160) return false;
+  try {
+    parseEvent(value.when);
+  } catch {
+    return false;
+  }
+  if (value.annual !== undefined && typeof value.annual !== 'boolean') return false;
+  if (value.generate !== undefined && typeof value.generate !== 'boolean') return false;
+  if (value.enabled !== undefined && typeof value.enabled !== 'boolean') return false;
+  if (value.advanceHours !== undefined && (typeof value.advanceHours !== 'number' || !Number.isFinite(value.advanceHours) || value.advanceHours < 0 || value.advanceHours > 720)) return false;
+  if (value.remindMinutes !== undefined && (typeof value.remindMinutes !== 'number' || !Number.isFinite(value.remindMinutes) || value.remindMinutes < 0 || value.remindMinutes > 43200)) return false;
+  if (value.channel !== undefined && (typeof value.channel !== 'string' || !eventChannels.has(value.channel))) return false;
+  return true;
+}
+
+function indexRowsById(rows: any[]) {
+  const byId = new Map<string, { row: any; index: number }[]>();
+  rows.forEach((row, index) => {
+    if (!row || typeof row.id !== 'string' || !row.id) return;
+    const list = byId.get(row.id) || [];
+    list.push({ row, index });
+    byId.set(row.id, list);
+  });
+  return byId;
+}
+
+function validateMemoryCandidateEntry(
+  memory: unknown,
+  rowsById: Map<string, { row: any; index: number }[]>,
+  isValid: (schema: string, value: any) => boolean,
+):
+  | { ok: true; candidate: MemoryExtractionCandidate; rowIndex: number }
+  | { ok: false; unattributable: true; reason: MemoryIssueCode }
+  | { ok: false; unattributable: false; sourceId: string; reason: MemoryIssueCode } {
+  if (!isPlainRecord(memory)) {
+    return { ok: false, unattributable: true, reason: 'invalid-shape' };
+  }
+  if (typeof memory.sourceId !== 'string' || !memory.sourceId) {
+    return { ok: false, unattributable: true, reason: 'invalid-source' };
+  }
+  const matches = rowsById.get(memory.sourceId);
+  if (!matches || matches.length !== 1) {
+    return { ok: false, unattributable: true, reason: 'invalid-source' };
+  }
+  const { row, index } = matches[0];
+  const sourceId = row.id as string;
+  if (!isValid('memoryCandidate', memory)) {
+    const reason: MemoryIssueCode =
+      typeof memory.text !== 'string' || memory.text.length > 600
+        ? 'invalid-text'
+        : typeof memory.quote !== 'string'
+          ? 'invalid-quote'
+          : 'invalid-shape';
+    return { ok: false, unattributable: false, sourceId, reason };
+  }
+  if (typeof memory.text !== 'string' || !memory.text.trim() || memory.text.length > 600) {
+    return { ok: false, unattributable: false, sourceId, reason: 'invalid-text' };
+  }
+  if (typeof memory.quote !== 'string' || memory.quote.trim().length < 2 || typeof row.text !== 'string' || !row.text.includes(memory.quote)) {
+    return { ok: false, unattributable: false, sourceId, reason: 'invalid-quote' };
+  }
+  if (memory.topics !== undefined) {
+    if (
+      !Array.isArray(memory.topics) ||
+      memory.topics.length > 8 ||
+      !memory.topics.every((topic: unknown) => typeof topic === 'string' && topic.trim().length > 0 && topic.length <= 40)
+    ) {
+      return { ok: false, unattributable: false, sourceId, reason: 'invalid-field' };
+    }
+  }
+  if (memory.importance !== undefined) {
+    if (typeof memory.importance !== 'number' || !Number.isFinite(memory.importance) || memory.importance < 0 || memory.importance > 100) {
+      return { ok: false, unattributable: false, sourceId, reason: 'invalid-field' };
+    }
+  }
+  if (memory.kind !== undefined) {
+    if (typeof memory.kind !== 'string' || !(memoryKinds as readonly string[]).includes(memory.kind)) {
+      return { ok: false, unattributable: false, sourceId, reason: 'invalid-field' };
+    }
+  }
+  if (memory.event !== undefined && memory.event !== null && !validEventPayload(memory.event)) {
+    return { ok: false, unattributable: false, sourceId, reason: 'invalid-event' };
+  }
+  // Never copy model-supplied origin, confirmed, explicit, pinned, review, supersedes, or retired.
+  const candidate: MemoryExtractionCandidate = {
+    sourceId,
+    text: memory.text.trim(),
+    quote: memory.quote,
+    ...(memory.topics !== undefined ? { topics: (memory.topics as string[]).map((topic) => topic.trim()) } : {}),
+    ...(memory.importance !== undefined ? { importance: memory.importance as number } : {}),
+    ...(memory.kind !== undefined ? { kind: memory.kind as string } : {}),
+    ...(memory.event !== undefined && memory.event !== null ? { event: copy(memory.event) } : {}),
+  };
+  return { ok: true, candidate, rowIndex: index };
+}
+
 function memoryEnvelope(data: any, isValid: (schema: string, value: any) => boolean) {
+  const inspected = Content.inspect(data);
+  if (inspected.error) {
+    const message =
+      inspected.error === 'truncated'
+        ? '记忆模型达到输出上限，结果可能不完整；本次未自动重试'
+        : inspected.error === 'refused'
+          ? '记忆模型响应被安全过滤；本次未自动重试'
+          : '记忆模型未返回完整正文；本次未自动重试';
+    throw Object.assign(new Error(message), { code: inspected.error });
+  }
+  if (inspected.finish === 'length') {
+    throw Object.assign(new Error('记忆模型达到输出上限，结果可能不完整；本次未自动重试'), { code: 'truncated' });
+  }
+  if (inspected.finish === 'content_filter') {
+    throw Object.assign(new Error('记忆模型响应被安全过滤；本次未自动重试'), { code: 'refused' });
+  }
   const result = jsonContent(data);
   if (!isValid('memoryEnvelope', result))
     throw Object.assign(new Error('记忆提取格式无效'), { code: 'invalid-memory' });
   return result;
 }
-function memoryCandidates(result: any, rows: any[], isValid: (schema: string, value: any) => boolean) {
-  return result.memories.filter((memory: any) => {
-    if (!isValid('memoryCandidate', memory)) return false;
-    const row = rows.find((item) => item.id === memory.sourceId);
-    return row && memory.quote.trim().length >= 2 && row.text.includes(memory.quote) && memory.text.trim();
+
+function evaluateMemoryExtraction(
+  result: any,
+  rows: any[],
+  isValid: (schema: string, value: any) => boolean,
+): MemoryExtractionOutcome {
+  if (!isPlainRecord(result) || !Array.isArray(result.memories) || !isValid('memoryEnvelope', result)) {
+    return {
+      kind: 'unattributable',
+      explicitEmpty: false,
+      candidates: [],
+      failedSources: [],
+      unattributable: true,
+      unattributableReason: 'invalid-shape',
+    };
+  }
+  if (result.memories.length === 0) {
+    return {
+      kind: 'empty',
+      explicitEmpty: true,
+      candidates: [],
+      failedSources: [],
+      unattributable: false,
+    };
+  }
+  const rowsById = indexRowsById(rows);
+  const validEntries: { candidate: MemoryExtractionCandidate; rowIndex: number; order: number }[] = [];
+  const failedBySource = new Map<string, MemoryIssueCode>();
+  let unattributableReason: MemoryIssueCode | undefined;
+
+  result.memories.forEach((memory: unknown, order: number) => {
+    const check = validateMemoryCandidateEntry(memory, rowsById, isValid);
+    if ('candidate' in check) {
+      validEntries.push({ candidate: check.candidate, rowIndex: check.rowIndex, order });
+    } else if ('sourceId' in check) {
+      if (!failedBySource.has(check.sourceId)) failedBySource.set(check.sourceId, check.reason);
+    } else if (!unattributableReason) {
+      unattributableReason = check.reason;
+    }
   });
+
+  if (unattributableReason) {
+    return {
+      kind: 'unattributable',
+      explicitEmpty: false,
+      candidates: [],
+      failedSources: [],
+      unattributable: true,
+      unattributableReason,
+    };
+  }
+
+  const candidates = validEntries
+    .filter((entry) => !failedBySource.has(entry.candidate.sourceId))
+    .sort((left, right) => left.rowIndex - right.rowIndex || left.order - right.order)
+    .map((entry) => entry.candidate);
+
+  const failedSources: MemoryRowIssue[] = rows
+    .filter((row) => row && typeof row.id === 'string' && failedBySource.has(row.id))
+    .map((row) => ({ sourceId: row.id as string, reason: failedBySource.get(row.id)! }));
+
+  const kind: MemoryExtractionOutcome['kind'] =
+    failedSources.length === 0
+      ? 'complete'
+      : candidates.length === 0
+        ? 'invalid-all'
+        : 'partial';
+
+  return {
+    kind,
+    explicitEmpty: false,
+    candidates,
+    failedSources,
+    unattributable: false,
+  };
+}
+
+function memoryCandidates(result: any, rows: any[], isValid: (schema: string, value: any) => boolean) {
+  if (!isPlainRecord(result) || !Array.isArray(result.memories)) return [];
+  const rowsById = indexRowsById(rows);
+  const items: MemoryExtractionCandidate[] = [];
+  for (const memory of result.memories) {
+    const check = validateMemoryCandidateEntry(memory, rowsById, isValid);
+    if (check.ok) items.push(check.candidate);
+  }
+  return items;
 }
 export {
   prepareConfig,
@@ -691,5 +918,6 @@ export {
   presentationBody,
   memoryBody,
   memoryEnvelope,
+  evaluateMemoryExtraction,
   memoryCandidates,
 };

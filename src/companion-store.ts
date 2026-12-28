@@ -94,6 +94,25 @@ export type MemoryOrigin = {
 };
 export const memoryKinds = ['fact', 'preference', 'stage', 'experience', 'relationship', 'boundary', 'emotion', 'event'] as const;
 export type MemoryKind = typeof memoryKinds[number];
+export const memoryIssueCodes = [
+  'invalid-shape',
+  'invalid-source',
+  'invalid-text',
+  'invalid-quote',
+  'invalid-field',
+  'invalid-event',
+  'conflict',
+  'unattributable',
+  'truncated',
+  'refused',
+  'unfinished-wrapper',
+  'reasoning-only',
+  'missing',
+  'empty',
+  'invalid-json',
+  'invalid-memory',
+] as const;
+export type MemoryIssueCode = typeof memoryIssueCodes[number];
 export type Memory = {
   origin?: MemoryOrigin;
   kind?: MemoryKind;
