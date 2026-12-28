@@ -74,7 +74,7 @@ export * as chatInput from './chat-input';
 export * as chatAssist from './chat-assist';
 export * as memoryRecall from './memory-recall';
 export { resolve as resolvePersona } from './persona-defaults';
-export { SessionStore, type SessionRepository, type SessionProfile, type InitialSessions } from './session-store';
+export { SessionStore, TranscriptChanges, restoreChats, type SessionRepository, type SessionProfile, type InitialSessions } from './session-store';
 
 export * from './dialogue-context';
 export type { AuthorizedContextPort } from './dialogue-tools';

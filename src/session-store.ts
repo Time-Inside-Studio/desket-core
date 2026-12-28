@@ -138,6 +138,14 @@ export class SessionStore implements SessionPort {
     });
   }
 
+  importChats(value: unknown, characterId: string) {
+    return this.write(() => {
+      const chats = restoreChats(value, characterId, this.repository.count(), this.host);
+      for (const { info, messages } of chats) this.insertMessages(this.insertSession(info, messages.length), messages);
+      return chats.length;
+    });
+  }
+
   switchTo(id: string) {
     return this.write(() => {
       const target = this.requireSession(id);
@@ -216,3 +224,73 @@ export class SessionStore implements SessionPort {
 }
 
 export { isSessionId, MAX_SESSIONS, MEMORY_POLICIES };
+
+/** Complete session directory and incremental message writes for a serialized host bridge. */
+export class TranscriptChanges {
+  private readonly pending = new Map<string, SessionMessage[]>();
+  private readonly reordered = new Set<string>();
+
+  constructor(private revision: number) {
+    if (!Number.isSafeInteger(revision) || revision < 0) throw Error('无效存档版本');
+  }
+
+  append(id: string, rows: SessionMessage[]) {
+    if (!isSessionId(id) || !Array.isArray(rows)) throw Error('无效会话');
+    const pending = this.pending.get(id) ?? [];
+    for (const row of rows) {
+      if (!row?.id || typeof row.id !== 'string' || typeof row.role !== 'string' ||
+        typeof row.text !== 'string' || !Number.isFinite(row.time)) throw Error('无效聊天消息');
+      pending.push(row);
+    }
+    this.pending.set(id, pending);
+  }
+
+  merge(id: string, additions: SessionMessage[]) {
+    this.append(id, additions);
+    this.reordered.add(id);
+  }
+
+  // Only advance once the owner confirms a durable commit on its next request.
+  acknowledge(revision: number) {
+    if (revision === this.revision) return;
+    if (revision !== this.revision + 1) throw Error('角色资料已改变，请重新打开');
+    this.pending.clear();
+    this.reordered.clear();
+    this.revision = revision;
+  }
+
+  write(records: Iterable<{ info: SessionRecord; messages: SessionMessage[]; history: unknown[] }>) {
+    const sessions = Array.from(records, ({ info, history, messages }) => ({ info, history,
+      additions: this.pending.get(info.id) ?? [],
+      ...(this.reordered.has(info.id) ? { order: messages.map(row => row.id) } : {}),
+    }));
+    return { storage: 'sqlite-v1', revision: this.revision, sessions };
+  }
+}
+
+// Desket chat v1. File pickers enforce the byte limit before parsing.
+export const chatFileLimits = { bytes: 8 * 1024 * 1024, messages: 50_000, text: 65_536 } as const;
+
+export function restoreChats(value: unknown, owner: string, existing: number, host: SessionHost) {
+  const file = value as { format?: string; version?: number; characterId?: string; sessions?: unknown[] };
+  if (!owner || file?.format !== 'desket.chat' || file.version !== 1 || file.characterId !== owner ||
+      !Array.isArray(file.sessions) || !file.sessions.length || existing + file.sessions.length > MAX_SESSIONS) {
+    throw Error('请检查角色、文件版本与剩余会话数量');
+  }
+  const rules = createSessionRules(host);
+  let count = 0;
+  return file.sessions.map((item, index) => {
+    const chat = item as {title?: string; messages?: unknown[]};
+    if (typeof chat?.title !== 'string' || chat.title.length > 80 || !Array.isArray(chat.messages) || !chat.messages.length ||
+        (count += chat.messages.length) > chatFileLimits.messages) throw Error('会话格式或数量无效');
+    const messages = chat.messages.map(input => {
+      const row = input as Partial<SessionMessage>;
+      if ((row?.role !== 'user' && row?.role !== 'assistant') || typeof row.text !== 'string' || !row.text.trim() ||
+          row.text.length > chatFileLimits.text || typeof row.time !== 'number' || !Number.isSafeInteger(row.time) ||
+          row.time < 0 || row.time > 8_640_000_000_000_000) throw Error('聊天记录格式无效');
+      return { id: host.newId(), role: row.role, text: row.text, time: row.time };
+    });
+    const info = rules.create(existing + index, { title: chat.title, memoryPolicy: 'isolated' });
+    return { info: rules.append(info, messages), messages };
+  });
+}
