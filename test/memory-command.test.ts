@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test';
 import { forget, putMemory, type MemoryOrigin } from '../src/companion-store';
-import { applyExtraction, clearSession, memoryCommand, issueBatchSummary } from '../src/memory-runtime';
+import { applyExtraction, clearSession, localCommand, memoryCommand, issueBatchSummary } from '../src/memory-runtime';
 
 function fixture() {
   const data = { memories: [], forgotten: [], pending: [{ id: 'p', text: '待整理', time: 1 }], events: [], automaticMemory: true, memoryPaused: false, routes: { memory: { enabled: true, provider: 'chat', baseUrl: 'https://example.test' } } };
@@ -306,4 +306,55 @@ test('MEM-04: pinning review does not confirm it, confirming activates supersede
   expect(wrongAttr.review).toBe(false);
   expect(wrongAttr.supersedes).toBeUndefined();
   expect(visible(data.memories as any).map((m: any) => m.text)).toEqual(expect.arrayContaining(['住在上海', '喜欢喝红茶']));
+});
+
+test('MEM-05: localCommand forgets previous message by origin across both pending and pendingRefs without touching other sessions', () => {
+  const originA: MemoryOrigin = { sessionId: 'A', timelineId: 't1', timelineOrder: 1, startedAt: 10 };
+  const originB: MemoryOrigin = { sessionId: 'B', timelineId: 't1', timelineOrder: 2, startedAt: 20 };
+  const sessionA = { id: 'A', timelineId: 't1', timelineOrder: 1, createdAt: 10, memoryPolicy: 'timeline' };
+  const ports = { hash: (t: string) => t, randomId: () => 'id', byteLength: (t: string) => new TextEncoder().encode(t).length };
+  const state: any = {
+    memories: [],
+    forgotten: [],
+    pending: [
+      { id: 'u1', text: 'B会话同ID', time: 1, origin: originB },
+    ],
+    pendingRefs: [
+      { id: 'u1', time: 2, origin: originA, consent: 't' },
+      { id: 'u1', time: 3, origin: originB, consent: 't' },
+    ],
+    events: [],
+  };
+
+  // Forgetting "刚才那句话" in session A removes ONLY A's ref, preserving B's pending & B's ref.
+  const res = localCommand(state, { id: 'cmd1', text: '忘记刚才那句话', time: 10 }, sessionA, ports, 'u1');
+  expect(res?.changed).toBe(true);
+  expect(state.pending.map((r: any) => r.origin.sessionId)).toEqual(['B']);
+  expect(state.pendingRefs.map((r: any) => r.origin.sessionId)).toEqual(['B']);
+});
+
+test('MEM-05: clearSession removes session pendingRefs and memory:discard-issues discards frozen issue refs', async () => {
+  const { context, ports, data } = fixture();
+  const originA: MemoryOrigin = { sessionId: 'A', timelineId: 't1', timelineOrder: 1, startedAt: 10 };
+  const originB: MemoryOrigin = { sessionId: 'B', timelineId: 't1', timelineOrder: 2, startedAt: 20 };
+  (context as any).memorySession = () => ({ id: 'A', timelineId: 't1', timelineOrder: 1, createdAt: 10, memoryPolicy: 'timeline' });
+  data.pending = [];
+  (data as any).pendingRefs = [
+    { id: 'r1', time: 1, origin: originA, consent: 't', issue: 'missing' },
+    { id: 'r2', time: 2, origin: originB, consent: 't', issue: 'invalid-source' },
+  ];
+  const summary = issueBatchSummary(data as any, true, ports.memory.hash);
+  expect(summary.count).toBe(1);
+  expect(summary.reasons).toEqual(['missing']);
+
+  await memoryCommand(
+    context,
+    'memory:discard-issues',
+    { memoryOwner: 'owner', memoryContext: 'context', revision: 1, snapshotHash: summary.snapshotHash },
+    ports,
+  );
+  expect((data as any).pendingRefs.map((r: any) => r.id)).toEqual(['r2']);
+
+  clearSession(data as any, 'B', ['r2'], false, ports.memory);
+  expect((data as any).pendingRefs).toEqual([]);
 });

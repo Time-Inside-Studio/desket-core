@@ -124,6 +124,17 @@ export function restore(kind: string, value: Fields, data: Fields, hash: (value:
     for (const old of removed) marks.add(hash(old.text));
     check(marks.size <= 10000);
     const incoming = new Set(rows.map((item: Fields) => item.id));
+    const matchesRemoved = (item: Fields) =>
+      removed.some((memory: Fields) => {
+        if (!Array.isArray(memory.sources) || !memory.sources.includes(item.id)) return false;
+        if (memory.origin?.sessionId) {
+          return (
+            item.origin?.sessionId === memory.origin.sessionId &&
+            (memory.origin.timelineId === undefined || item.origin?.timelineId === memory.origin.timelineId)
+          );
+        }
+        return !item.origin?.sessionId;
+      });
     const candidates = (data.memories ?? []).filter((item: Fields) => item.review && !deleted.has(item.id) && !incoming.has(item.id));
     const memories = rows.filter((item: Fields) => !deleted.has(item.id) && (item.confirmed || !marks.has(hash(item.text))))
       .map((item: Fields) => ({ ...item, fingerprint: hash(item.text) }))
@@ -132,7 +143,10 @@ export function restore(kind: string, value: Fields, data: Fields, hash: (value:
     check(memories.length <= 1000);
     data.deletedIds = [...deleted].sort();
     data.forgotten = [...marks];
-    data.pending = (data.pending ?? []).filter((item: Fields) => !sources.has(item.id));
+    data.pending = (data.pending ?? []).filter((item: Fields) => !matchesRemoved(item) && (item.origin?.sessionId ? true : !sources.has(item.id)));
+    if (Array.isArray(data.pendingRefs)) {
+      data.pendingRefs = data.pendingRefs.filter((item: Fields) => !matchesRemoved(item));
+    }
     data.memories = memories;
   } else if (kind === 'events') {
     const channels = new Map(data.events.map((item: Fields) => [item.id, item.channel]));

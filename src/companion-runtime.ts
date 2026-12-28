@@ -16,12 +16,16 @@ export function noteUser(data: { proactive: { lastChat: number; unanswered: numb
 export function clearPending(data: {
   proactive?: { lastChat: number; pendingReply?: unknown };
   pending: unknown[];
+  pendingRefs?: unknown[];
+  pendingUncollected?: number;
   memoryPaused: boolean;
   qqInbox?: { status: string; media: unknown[]; error?: string }[];
   outbox: { status: string; kind: string }[];
 }): void {
   if (data.proactive) delete data.proactive.pendingReply;
   data.pending = [];
+  if (data.pendingRefs !== undefined) data.pendingRefs = [];
+  if (data.pendingUncollected !== undefined) data.pendingUncollected = 0;
   data.memoryPaused = false;
   for (const row of data.qqInbox || [])
     if (['pending', 'generating'].includes(row.status)) {
@@ -170,6 +174,9 @@ export function summary(state: {
   events: number;
   pendingCount: number;
   normalPendingCount?: number;
+  pendingRefCount?: number;
+  issueRefCount?: number;
+  uncollectedCount?: number;
   issueCount?: number;
   issueReasons?: string[];
   issueBatch?: { count: number; reasons: string[]; snapshotHash: string } | null;
@@ -193,6 +200,9 @@ export function summary(state: {
     events: state.events,
     pendingCount: state.pendingCount,
     ...(state.normalPendingCount !== undefined ? { normalPendingCount: state.normalPendingCount } : {}),
+    ...(state.pendingRefCount !== undefined ? { pendingRefCount: state.pendingRefCount } : {}),
+    ...(state.issueRefCount !== undefined ? { issueRefCount: state.issueRefCount } : {}),
+    ...(state.uncollectedCount !== undefined ? { uncollectedCount: state.uncollectedCount } : {}),
     ...(state.issueCount !== undefined ? { issueCount: state.issueCount } : {}),
     ...(state.issueReasons !== undefined ? { issueReasons: state.issueReasons } : {}),
     ...(state.issueBatch !== undefined ? { issueBatch: state.issueBatch } : {}),
@@ -264,6 +274,7 @@ export async function runJob<Signal extends { aborted: boolean }, Result>(
 export function viewData<
   Data extends {
     pending?: unknown;
+    pendingRefs?: unknown;
     qqInbox?: { media?: unknown; replyContext?: unknown }[];
     outbox: { media?: unknown; replyContext?: unknown }[];
     image: object;
@@ -271,6 +282,7 @@ export function viewData<
   },
 >(data: Data, secret: (role: string) => { hasKey: boolean; keyPersisted: boolean }): Data {
   delete data.pending;
+  delete data.pendingRefs;
   for (const row of [...(data.qqInbox || []), ...data.outbox]) {
     delete row.media;
     delete row.replyContext;

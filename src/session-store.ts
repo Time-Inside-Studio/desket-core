@@ -26,6 +26,13 @@ export type InitialSession = {
 
 export type InitialSessions = { activeSessionId: string; sessions: InitialSession[] };
 
+export type StoredSourceRow = {
+  id: string;
+  role: string;
+  payload_json: string;
+  context_text: string | null;
+};
+
 export type SessionRepository = {
   write<Result>(action: () => Result): Result;
   ensureProfile(profile: SessionProfile): void;
@@ -39,6 +46,7 @@ export type SessionRepository = {
   replacement(key: number): { session_key: number } | null;
   remove(key: number): void;
   readMessages(key: number, limit: number, contextAfter?: number): { payload_json: string }[];
+  readMessagesByIds?(key: number, ids: string[]): StoredSourceRow[];
   insertMessages(key: number, entries: { role: string; payload: string; context: string | null }[]): void;
   resetContext(key: number): void;
   clearAllMessages(now: number): void;
@@ -180,6 +188,21 @@ export class SessionStore implements SessionPort {
     const rows = this.repository.readMessages(target.session_key, limit > 0 ? Math.floor(limit) : -1,
       contextOnly ? target.context_after : undefined);
     return rows.reverse().map(row => JSON.parse(row.payload_json) as SessionMessage);
+  }
+
+  readMessagesByIds(id: string, ids: string[]): { id: string; role: string; message: SessionMessage | null; contextText: string | null }[] {
+    const target = this.sessionRow(id);
+    if (!target || !this.repository.readMessagesByIds || !ids.length) return [];
+    const uniqueIds = [...new Set(ids)];
+    return this.repository.readMessagesByIds(target.session_key, uniqueIds).map((row) => {
+      let message: SessionMessage | null = null;
+      try {
+        message = JSON.parse(row.payload_json) as SessionMessage;
+      } catch {
+        message = null;
+      }
+      return { id: row.id, role: row.role, message, contextText: row.context_text };
+    });
   }
 
   insertMessages(key: number, rows: SessionMessage[], contextTexts?: (string | null)[]) {

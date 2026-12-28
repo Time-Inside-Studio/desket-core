@@ -2,7 +2,7 @@ import { describe, expect, test } from 'bun:test';
 import { forget, putMemory, type MemoryData } from '../src/companion-store';
 import { visible, journal } from '../src/memory-recall';
 import { portable, restore } from '../src/portable-profile';
-import { applyExtraction, applyExtractionOutcome, extractionDue, extractionRows, localCommand, recordChat } from '../src/memory-runtime';
+import { applyExtraction, applyExtractionOutcome, backfillPendingRefs, extractionDue, extractionRows, localCommand, recordChat, recordChatWithOverflow } from '../src/memory-runtime';
 
 const ports = { hash: (value: string) => value, randomId: () => 'id', byteLength: (value: string) => new TextEncoder().encode(value).length };
 const data = () => ({ memories: [], forgotten: [], pending: [], events: [], automaticMemory: true, memoryPaused: false, routes: { memory: { enabled: true } } }) as MemoryData & { pending: { id: string; text: string; time: number }[]; events: { enabled: boolean; memoryId?: string; title: string; when: string }[]; automaticMemory: boolean; memoryPaused: boolean; routes: { memory: { enabled: boolean } } };
@@ -446,4 +446,157 @@ test('MEM-04: old message retry or legacy backfill cannot supersede newer value;
     { verifyPending: true },
   );
   expect(visible(s3.memories, { id: 'A', timelineId: 't1', timelineOrder: 1, createdAt: 1 }).map((m) => m.text)).toEqual(['叫我小周']);
+});
+
+test('MEM-05: recordChatWithOverflow splits 59+3, 60+1, 61 batch atomically into pending and lightweight refs without copying text', () => {
+  const origin = { sessionId: 's1', timelineId: 't1', timelineOrder: 1, startedAt: 100 };
+  const canStoreRef = (row: { origin?: unknown }) => !!row.origin;
+
+  // 59 + 3 -> 1 in pending (total 60), 2 in pendingRefs (no text property), uncollected 0, not paused.
+  const s1 = data() as any;
+  for (let i = 0; i < 59; i++) s1.pending.push({ id: 'p' + i, text: 'pad' + i, time: i + 1, origin });
+  const r1 = recordChatWithOverflow(
+    s1,
+    { id: 'n3', text: 'n3', time: 103, origin },
+    [],
+    true,
+    () => 200,
+    [
+      { id: 'n1', text: 'secret-1', time: 101, origin },
+      { id: 'n2', text: 'secret-2', time: 102, origin },
+      { id: 'n3', text: 'secret-3', time: 103, origin },
+    ],
+    { consentTarget: 'target-a', canStoreRef },
+  );
+  expect(r1).toEqual({ addedPending: 1, addedRefs: 2, uncollected: 0, overflowed: false, totalUnique: 3 });
+  expect(s1.pending).toHaveLength(60);
+  expect(s1.pendingRefs).toHaveLength(2);
+  expect(s1.memoryPaused).toBe(false);
+  expect('text' in s1.pendingRefs[0]).toBe(false);
+  expect(s1.pendingRefs[0]).toEqual({ id: 'n2', time: 102, origin, consent: 'target-a' });
+
+  // 60 + 1 -> existing refs force new row into pendingRefs preserving order.
+  const r2 = recordChatWithOverflow(
+    s1,
+    { id: 'n4', text: 'secret-4', time: 104, origin },
+    [],
+    true,
+    () => 201,
+    [{ id: 'n4', text: 'secret-4', time: 104, origin }],
+    { consentTarget: 'target-a', canStoreRef },
+  );
+  expect(r2).toEqual({ addedPending: 0, addedRefs: 1, uncollected: 0, overflowed: false, totalUnique: 1 });
+  expect(s1.pendingRefs.map((ref: any) => ref.id)).toEqual(['n2', 'n3', 'n4']);
+
+  // Single batch of 61 on empty queue -> 60 pending + 1 ref, uncollected 0.
+  const s2 = data() as any;
+  const big = Array.from({ length: 61 }, (_, i) => ({ id: 'b' + i, text: 'msg' + i, time: i + 1, origin }));
+  const r3 = recordChatWithOverflow(s2, big[60], [], true, () => 300, big, { consentTarget: 'target-a', canStoreRef });
+  expect(r3).toEqual({ addedPending: 60, addedRefs: 1, uncollected: 0, overflowed: false, totalUnique: 61 });
+  expect(s2.pending).toHaveLength(60);
+  expect(s2.pendingRefs.map((ref: any) => ref.id)).toEqual(['b60']);
+
+  // Existing ref precedes new rows even when pending has spare slots.
+  s2.pending.splice(0, 2); // 58 pending, 1 existing ref ('b60')
+  const r4 = recordChatWithOverflow(
+    s2,
+    { id: 'after', text: 'after', time: 99, origin },
+    [],
+    true,
+    () => 301,
+    [{ id: 'after', text: 'after', time: 99, origin }],
+    { consentTarget: 'target-a', canStoreRef },
+  );
+  expect(r4).toEqual({ addedPending: 0, addedRefs: 1, uncollected: 0, overflowed: false, totalUnique: 1 });
+  expect(s2.pending).toHaveLength(58);
+  expect(s2.pendingRefs.map((ref: any) => ref.id)).toEqual(['b60', 'after']);
+
+  // Overflow past 60 refs -> whole batch rejected with ZERO partial enqueue and explicit uncollected count.
+  const s3 = data() as any;
+  s3.pending = Array.from({ length: 60 }, (_, i) => ({ id: 'p' + i, text: 't', time: i + 1, origin }));
+  s3.pendingRefs = Array.from({ length: 59 }, (_, i) => ({ id: 'r' + i, time: i + 1, origin, consent: 'target-a' }));
+  const r5 = recordChatWithOverflow(
+    s3,
+    { id: 'x2', text: 'x2', time: 202, origin },
+    [],
+    true,
+    () => 400,
+    [
+      { id: 'x1', text: 'x1', time: 201, origin },
+      { id: 'x2', text: 'x2', time: 202, origin },
+    ],
+    { consentTarget: 'target-a', canStoreRef },
+  );
+  expect(r5).toEqual({ addedPending: 0, addedRefs: 0, uncollected: 2, overflowed: true, totalUnique: 2 });
+  expect(s3.pendingRefs).toHaveLength(59);
+  expect(s3.pendingUncollected).toBe(2);
+  expect(s3.memoryPaused).toBe(false);
+});
+
+test('MEM-05: backfillPendingRefs verifies exact source, skips bad refs without blocking others, and deduplicates', () => {
+  const origin = { sessionId: 's1', timelineId: 't1', timelineOrder: 1, startedAt: 100 };
+  const s = data() as any;
+  s.memoryConsent = 'target-a';
+  s.pending = Array.from({ length: 57 }, (_, i) => ({ id: 'p' + i, text: 'ok', time: i + 1, origin }));
+  s.pendingRefs = [
+    { id: 'missing', time: 10, origin, consent: 'target-a' },
+    { id: 'dup', time: 20, origin, consent: 'target-a' },
+    { id: 'replaced', time: 30, origin, consent: 'target-a' },
+    { id: 'good', time: 40, origin, consent: 'target-a' },
+    { id: 'wrong-consent', time: 50, origin, consent: 'target-old' },
+  ];
+  const res = backfillPendingRefs(
+    s,
+    {
+      consentTarget: 'target-a',
+      readSources: () => ({
+        sessions: { s1: { id: 's1', timelineId: 't1', timelineOrder: 1, createdAt: 100, memoryPolicy: 'timeline' } },
+        rowsBySession: {
+          s1: [
+            { id: 'dup', role: 'user', message: { id: 'dup', role: 'user', text: 'a', time: 20 }, contextText: 'a' },
+            { id: 'dup', role: 'user', message: { id: 'dup', role: 'user', text: 'b', time: 20 }, contextText: 'b' },
+            { id: 'replaced', role: 'user', message: { id: 'replaced', role: 'user', text: 'real', time: 30 }, contextText: 'replaced' },
+            { id: 'good', role: 'user', message: { id: 'good', role: 'user', text: '真实消息', time: 40 }, contextText: '真实消息' },
+            { id: 'wrong-consent', role: 'user', message: { id: 'wrong-consent', role: 'user', text: '旧授权', time: 50 }, contextText: '旧授权' },
+          ],
+        },
+      }),
+    },
+  );
+  expect(res.restored).toBe(1);
+  expect(res.flagged).toBe(4);
+  expect(s.pending.at(-1)).toEqual({ id: 'good', text: '真实消息', time: 40, origin });
+  expect(s.pendingRefs.map((r: any) => [r.id, r.issue])).toEqual([
+    ['missing', 'missing'],
+    ['dup', 'invalid-source'],
+    ['replaced', 'invalid-source'],
+    ['wrong-consent', 'invalid-source'],
+  ]);
+});
+
+test('MEM-05: forget and portable restore remove matching pendingRefs without touching other sessions', () => {
+  const originA = { sessionId: 'A', timelineId: 't1', timelineOrder: 1, startedAt: 10 };
+  const originB = { sessionId: 'B', timelineId: 't1', timelineOrder: 2, startedAt: 20 };
+  const s = data() as any;
+  s.deletedIds = [];
+  s.pendingRefs = [
+    { id: 'dup', time: 1, origin: originA, consent: 't' },
+    { id: 'dup', time: 2, origin: originB, consent: 't' },
+  ];
+  const mA = putMemory(s, { text: 'A记忆', origin: originA, sources: ['dup'] }, uniquePorts, 1)!;
+  forget(s, mA.id, uniquePorts);
+  expect(s.pendingRefs.map((r: any) => r.origin.sessionId)).toEqual(['B']);
+
+  // Portable restore deleting B's memory also removes B's pendingRef and never exports pendingRefs.
+  const s2 = data() as any;
+  s2.deletedIds = [];
+  s2.pendingRefs = [
+    { id: 'dup', time: 1, origin: originA, consent: 't' },
+    { id: 'dup', time: 2, origin: originB, consent: 't' },
+  ];
+  const mB = putMemory(s2, { text: 'B记忆', origin: originB, sources: ['dup'] }, uniquePorts, 2)!;
+  const exported = portable('memories', { rows: s2.memories, deletedIds: [mB.id] });
+  expect('pendingRefs' in exported).toBe(false);
+  restore('memories', { rows: [], deletedIds: [mB.id] }, s2, ports.hash);
+  expect(s2.pendingRefs.map((r: any) => r.origin.sessionId)).toEqual(['A']);
 });

@@ -4,6 +4,9 @@ import * as Limits from './generation-limits';
 import { modelPrompts } from './model-prompts';
 import { parse } from './important-events';
 
+export const MAX_PENDING_TEXT = 60;
+export const MAX_PENDING_REFS = 60; // Provisional capacity matching 1 extra working set; kept well under 8 MiB file limit.
+
 type Fields = Record<string, any>;
 type Occurrence = { generation: string; delivery: string; channels?: Record<string, { status: string }> };
 export function defaults() {
@@ -29,6 +32,8 @@ export function defaults() {
     memories: [] as Memory[],
     forgotten: [] as string[],
     pending: [] as Fields[],
+    pendingRefs: [] as PendingRef[],
+    pendingUncollected: 0,
     memoryPaused: false,
     outbox: [] as Fields[],
     events: [] as Fields[],
@@ -56,6 +61,18 @@ export function validate(
   Limits.planningLimit(data.routes.presentation.maxOutputTokens);
   Limits.planningTimeout(data.routes.presentation.timeoutMs);
   for (const row of data.pending) ports.assert('pending', row, '记忆设置格式无效');
+  if (data.pendingRefs !== undefined) {
+    if (!Array.isArray(data.pendingRefs) || data.pendingRefs.length > MAX_PENDING_REFS) {
+      throw new Error('记忆引用格式无效');
+    }
+    for (const ref of data.pendingRefs) ports.assert('pendingRef', ref, '记忆引用格式无效');
+  }
+  if (
+    data.pendingUncollected !== undefined &&
+    (!Number.isSafeInteger(data.pendingUncollected) || data.pendingUncollected < 0)
+  ) {
+    throw new Error('记忆引用格式无效');
+  }
   for (const mark of data.forgotten) ports.assert('forgotten', mark, '记忆设置格式无效');
   for (const event of data.events) ports.assert('event', event, '事件格式无效');
   for (const event of data.events) parse(event.when);
@@ -134,10 +151,19 @@ export type Memory = {
   updated: number;
   mentions: number;
 };
+export type PendingRef = {
+  origin: MemoryOrigin;
+  id: string;
+  time: number;
+  consent?: string;
+  issue?: MemoryIssueCode;
+};
 export type MemoryData = {
   memories: Memory[];
   forgotten: string[];
   pending: unknown[];
+  pendingRefs?: PendingRef[];
+  pendingUncollected?: number;
   deletedIds?: string[];
   useMemories?: boolean;
   memoryNotices?: boolean;
@@ -310,8 +336,7 @@ export function forget(data: MemoryData, id: string, ports: Pick<MemoryPorts, 'h
   }
   data.memories = data.memories.filter((row) => row.id !== id);
   data.deletedIds = [...deleted];
-  data.pending = data.pending.filter((row) => {
-    const pending = row as { id: string; origin?: MemoryOrigin };
+  const matchesMemorySource = (pending: { id: string; origin?: MemoryOrigin }) => {
     if (!memory.sources.includes(pending.id)) return true;
     if (memory.origin?.sessionId) {
       return !(
@@ -320,7 +345,11 @@ export function forget(data: MemoryData, id: string, ports: Pick<MemoryPorts, 'h
       );
     }
     return !!pending.origin?.sessionId;
-  });
+  };
+  data.pending = data.pending.filter((row) => matchesMemorySource(row as { id: string; origin?: MemoryOrigin }));
+  if (data.pendingRefs) {
+    data.pendingRefs = data.pendingRefs.filter((ref) => matchesMemorySource(ref));
+  }
   data.events = data.events.filter(event => event.memoryId !== id || event.enabled || (event as { confirmed?: boolean }).confirmed);
   return true;
 }

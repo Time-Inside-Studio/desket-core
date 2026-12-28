@@ -1,6 +1,8 @@
 import {
   classify,
   forget,
+  MAX_PENDING_REFS,
+  MAX_PENDING_TEXT,
   putMemory,
   memoryIssueCodes,
   type MemoryIssueCode,
@@ -8,7 +10,9 @@ import {
   type MemoryData,
   type MemoryInput,
   type MemoryPorts,
+  type PendingRef,
 } from './companion-store';
+export type { PendingRef };
 import type { MemoryExtractionOutcome } from './model-routes';
 import { visible } from './memory-recall';
 import { copy } from './snapshot-value';
@@ -34,6 +38,12 @@ export function clearSession(data: MemoryData, id: string, ids: string[], remove
     if (row.origin?.sessionId) return row.origin.sessionId !== id;
     return !sources.has(row.id);
   });
+  if (data.pendingRefs) {
+    data.pendingRefs = data.pendingRefs.filter(ref => {
+      if (ref.origin?.sessionId) return ref.origin.sessionId !== id;
+      return !sources.has(ref.id);
+    });
+  }
   if (!removeSaved) return;
   const victims = data.memories.filter(memory =>
     memory.origin?.sessionId
@@ -102,9 +112,20 @@ export function localCommand(data: MemoryData, user: Pending, session: Session, 
     forget(data, matching[0].id, ports);
     return { message: '已经从手记中忘记这件事了', changed: true };
   }
-  if (previous && lastUserId && data.pending.some(item => (item as Pending).id === lastUserId)) {
-    data.pending = data.pending.filter(item => (item as Pending).id !== lastUserId);
-    return { message: '已从待整理消息中移除', changed: true };
+  const matchesPendingSource = (item: { id: string; origin?: MemoryOrigin }) =>
+    item.id === lastUserId &&
+    (item.origin?.sessionId
+      ? item.origin.sessionId === session.id && item.origin.timelineId === session.timelineId
+      : true);
+  if (previous && lastUserId) {
+    const beforePending = data.pending.length;
+    const beforeRefs = data.pendingRefs?.length ?? 0;
+    data.pending = data.pending.filter(item => !matchesPendingSource(item as Pending));
+    if (data.pendingRefs) {
+      data.pendingRefs = data.pendingRefs.filter(ref => !matchesPendingSource(ref));
+    }
+    const removed = data.pending.length < beforePending || (data.pendingRefs?.length ?? 0) < beforeRefs;
+    if (removed) return { message: '已从待整理消息中移除', changed: true };
   }
   return { message: '请在角色手记中查找并选择要忘记的内容' };
 }
@@ -129,6 +150,8 @@ export function settings(data: MemoryData & { automaticMemory: boolean; memoryPa
   if (typeof input.notices === 'boolean') data.memoryNotices = input.notices;
   if (!data.automaticMemory || input.allowOnline === false) {
     data.pending = [];
+    if (data.pendingRefs !== undefined) data.pendingRefs = [];
+    if (data.pendingUncollected !== undefined) data.pendingUncollected = 0;
     data.memoryPaused = false;
   }
 }
@@ -218,27 +241,76 @@ export function extractionRows(
   return copy(selected);
 }
 
+function refSnapshotMatches(current: PendingRef, selected: PendingRef): boolean {
+  return (
+    current.id === selected.id &&
+    current.time === selected.time &&
+    current.consent === selected.consent &&
+    current.issue === selected.issue &&
+    current.origin?.sessionId === selected.origin?.sessionId &&
+    current.origin?.timelineId === selected.origin?.timelineId &&
+    current.origin?.timelineOrder === selected.origin?.timelineOrder &&
+    current.origin?.startedAt === selected.origin?.startedAt
+  );
+}
+
+function selectIssueRefs(data: Pick<RuntimeData, 'pendingRefs'>, strictByOrigin: boolean): PendingRef[] {
+  const pool = (data.pendingRefs ?? []).filter((ref) => !!ref.issue);
+  if (!strictByOrigin) return copy(pool.slice(0, extractionSize));
+  const first = pool[0];
+  if (!first) return [];
+  if (!first.origin?.sessionId || !first.origin?.timelineId) return copy([first]);
+  const group = `${first.origin.sessionId}\0${first.origin.timelineId}`;
+  const selected: PendingRef[] = [];
+  for (const ref of pool) {
+    if (ref.origin?.sessionId && ref.origin?.timelineId && `${ref.origin.sessionId}\0${ref.origin.timelineId}` === group) {
+      selected.push(ref);
+      if (selected.length >= extractionSize) break;
+    }
+  }
+  return copy(selected);
+}
+
 export function issueBatchSummary(
-  data: Pick<RuntimeData, 'pending'>,
+  data: Pick<RuntimeData, 'pending' | 'pendingRefs'>,
   strictByOrigin: boolean,
   hash: (value: string) => string,
 ): { count: number; reasons: MemoryIssueCode[]; snapshotHash: string } {
   const rows = extractionRows(data, undefined, undefined, () => '', () => 0, strictByOrigin, 'issue');
-  if (!rows.length) return { count: 0, reasons: [], snapshotHash: '' };
-  const reasons = [...new Set(rows.map((row) => row.issue).filter((issue): issue is MemoryIssueCode => !!issue))];
-  const fingerprint = JSON.stringify(
-    rows.map((row) => [
-      row.id,
-      row.time,
-      row.text,
-      row.issue ?? null,
-      row.origin?.sessionId ?? null,
-      row.origin?.timelineId ?? null,
-      row.origin?.timelineOrder ?? null,
-      row.origin?.startedAt ?? null,
-    ]),
-  );
-  return { count: rows.length, reasons, snapshotHash: hash(fingerprint) };
+  if (rows.length) {
+    const reasons = [...new Set(rows.map((row) => row.issue).filter((issue): issue is MemoryIssueCode => !!issue))];
+    const fingerprint = JSON.stringify(
+      rows.map((row) => [
+        row.id,
+        row.time,
+        row.text,
+        row.issue ?? null,
+        row.origin?.sessionId ?? null,
+        row.origin?.timelineId ?? null,
+        row.origin?.timelineOrder ?? null,
+        row.origin?.startedAt ?? null,
+      ]),
+    );
+    return { count: rows.length, reasons, snapshotHash: hash(fingerprint) };
+  }
+  const refs = selectIssueRefs(data, strictByOrigin);
+  if (!refs.length) return { count: 0, reasons: [], snapshotHash: '' };
+  const reasons = [...new Set(refs.map((ref) => ref.issue).filter((issue): issue is MemoryIssueCode => !!issue))];
+  const fingerprint =
+    'ref:' +
+    JSON.stringify(
+      refs.map((ref) => [
+        ref.id,
+        ref.time,
+        ref.consent ?? null,
+        ref.issue ?? null,
+        ref.origin?.sessionId ?? null,
+        ref.origin?.timelineId ?? null,
+        ref.origin?.timelineOrder ?? null,
+        ref.origin?.startedAt ?? null,
+      ]),
+    );
+  return { count: refs.length, reasons, snapshotHash: hash(fingerprint) };
 }
 
 export function markPendingIssue(
@@ -256,8 +328,103 @@ export function markPendingIssue(
   return updated;
 }
 
-function pendingSourceKey(row: Pending): string {
+function pendingSourceKey(row: { id: string; origin?: MemoryOrigin }): string {
   return `${row.origin?.sessionId ?? ''}\0${row.origin?.timelineId ?? ''}\0${row.id}`;
+}
+
+export type RecordChatOptions = {
+  consentTarget?: string;
+  canStoreRef?: (row: Pending) => boolean;
+};
+
+export type RecordChatDetails = {
+  addedPending: number;
+  addedRefs: number;
+  uncollected: number;
+  overflowed: boolean;
+  totalUnique: number;
+};
+
+export function recordChatWithOverflow(
+  data: RuntimeData,
+  user: Pending,
+  used: string[],
+  successful: boolean,
+  now: () => number,
+  batch?: Pending[],
+  options?: RecordChatOptions,
+): RecordChatDetails {
+  for (const memory of data.memories)
+    if (used.includes(memory.id)) {
+      memory.lastRecalledAt = now();
+      memory.mentions++;
+    }
+  if (!successful || !data.automaticMemory || !data.routes.memory.enabled) {
+    return { addedPending: 0, addedRefs: 0, uncollected: 0, overflowed: false, totalUnique: 0 };
+  }
+  const candidates = batch === undefined ? [user] : batch;
+  const existingRefs = data.pendingRefs ?? [];
+  const seen = new Set([
+    ...data.pending.map(pendingSourceKey),
+    ...existingRefs.map(pendingSourceKey),
+  ]);
+  const unique: Pending[] = [];
+  for (const row of candidates) {
+    const key = pendingSourceKey(row);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    unique.push(row);
+  }
+  if (!unique.length) {
+    return { addedPending: 0, addedRefs: 0, uncollected: 0, overflowed: false, totalUnique: 0 };
+  }
+
+  // Legacy callers without ref capability keep the original all-or-nothing pause behavior.
+  if (!options?.canStoreRef) {
+    if (data.pending.length + unique.length > MAX_PENDING_TEXT) {
+      data.memoryPaused = true;
+      return { addedPending: 0, addedRefs: 0, uncollected: 0, overflowed: true, totalUnique: unique.length };
+    }
+    for (const row of unique) {
+      data.pending.push({ id: row.id, text: row.text, time: row.time, ...(row.origin ? { origin: row.origin } : {}) });
+    }
+    return { addedPending: unique.length, addedRefs: 0, uncollected: 0, overflowed: false, totalUnique: unique.length };
+  }
+
+  // Existing queued refs take priority over newly arrived rows when occupying empty slots.
+  const freePending = existingRefs.length > 0 ? 0 : Math.max(0, MAX_PENDING_TEXT - data.pending.length);
+  const toPending = unique.slice(0, freePending);
+  const toRef = unique.slice(freePending);
+
+  const refsFit =
+    toRef.length === 0 ||
+    (existingRefs.length + toRef.length <= MAX_PENDING_REFS && toRef.every((row) => options.canStoreRef!(row)));
+  if (!refsFit) {
+    data.pendingUncollected = (data.pendingUncollected ?? 0) + unique.length;
+    return { addedPending: 0, addedRefs: 0, uncollected: unique.length, overflowed: true, totalUnique: unique.length };
+  }
+
+  for (const row of toPending) {
+    data.pending.push({ id: row.id, text: row.text, time: row.time, ...(row.origin ? { origin: row.origin } : {}) });
+  }
+  if (toRef.length) {
+    if (!data.pendingRefs) data.pendingRefs = [];
+    for (const row of toRef) {
+      data.pendingRefs.push({
+        origin: row.origin!,
+        id: row.id,
+        time: row.time,
+        ...(options.consentTarget ? { consent: options.consentTarget } : {}),
+      });
+    }
+  }
+  return {
+    addedPending: toPending.length,
+    addedRefs: toRef.length,
+    uncollected: 0,
+    overflowed: false,
+    totalUnique: unique.length,
+  };
 }
 
 export function recordChat(
@@ -267,31 +434,183 @@ export function recordChat(
   successful: boolean,
   now: () => number,
   batch?: Pending[],
+  options?: RecordChatOptions,
 ): number {
-  for (const memory of data.memories)
-    if (used.includes(memory.id)) {
-      memory.lastRecalledAt = now();
-      memory.mentions++;
+  const result = recordChatWithOverflow(data, user, used, successful, now, batch, options);
+  return result.addedPending + result.addedRefs;
+}
+
+export type MemorySourceRow = {
+  id: string;
+  role: string;
+  message: Record<string, unknown> | null;
+  contextText: string | null;
+};
+
+export type MemorySourceLookup = {
+  sessions: Record<string, Session | null>;
+  rowsBySession: Record<string, MemorySourceRow[]>;
+};
+
+export type BackfillResult = {
+  restored: number;
+  deduped: number;
+  flagged: number;
+  remainingRefs: number;
+};
+
+export function selectBackfillRefs(
+  data: Pick<RuntimeData, 'pending' | 'pendingRefs'>,
+  options: { retryIssues?: boolean } = {},
+): PendingRef[] {
+  const capacity = Math.max(0, MAX_PENDING_TEXT - data.pending.length);
+  if (!capacity) return [];
+  const pool = (data.pendingRefs ?? []).filter((ref) => (options.retryIssues ? true : !ref.issue));
+  return copy(pool.slice(0, capacity));
+}
+
+export function applyBackfillLookup(
+  data: Pick<RuntimeData, 'pending' | 'pendingRefs' | 'memoryConsent'>,
+  candidates: PendingRef[],
+  lookup: MemorySourceLookup,
+  consentTarget: string,
+): BackfillResult {
+  if (!candidates.length || !data.pendingRefs?.length) {
+    return { restored: 0, deduped: 0, flagged: 0, remainingRefs: data.pendingRefs?.length ?? 0 };
+  }
+  const existingKeys = new Set(data.pending.map(pendingSourceKey));
+  let capacity = Math.max(0, MAX_PENDING_TEXT - data.pending.length);
+  const removeKeys = new Set<string>();
+  const issueUpdates = new Map<string, MemoryIssueCode>();
+  let restored = 0;
+  let deduped = 0;
+  let flagged = 0;
+
+  for (const ref of candidates) {
+    const current = data.pendingRefs.find((item) => refSnapshotMatches(item, ref));
+    if (!current) continue;
+    const key = pendingSourceKey(ref);
+    if (existingKeys.has(key)) {
+      removeKeys.add(key);
+      deduped++;
+      continue;
     }
-  if (!successful || !data.automaticMemory || !data.routes.memory.enabled) return 0;
-  const candidates = batch === undefined ? [user] : batch;
-  const seen = new Set(data.pending.map(pendingSourceKey));
-  const unique: Pending[] = [];
-  for (const row of candidates) {
-    const key = pendingSourceKey(row);
-    if (seen.has(key)) continue;
-    seen.add(key);
-    unique.push(row);
+    if (capacity <= 0) break;
+    if (!consentTarget || ref.consent !== consentTarget || !onlineAllowed(data as unknown as MemoryData, consentTarget)) {
+      issueUpdates.set(key, 'invalid-source');
+      flagged++;
+      continue;
+    }
+    const session = lookup.sessions[ref.origin.sessionId] ?? null;
+    if (!session) {
+      issueUpdates.set(key, 'missing');
+      flagged++;
+      continue;
+    }
+    if (
+      session.memoryPolicy === 'isolated' ||
+      session.createdAt !== ref.origin.startedAt ||
+      session.timelineId !== ref.origin.timelineId ||
+      session.timelineOrder !== ref.origin.timelineOrder
+    ) {
+      issueUpdates.set(key, 'invalid-source');
+      flagged++;
+      continue;
+    }
+    const matches = (lookup.rowsBySession[ref.origin.sessionId] ?? []).filter((row) => row.id === ref.id);
+    if (matches.length === 0) {
+      issueUpdates.set(key, 'missing');
+      flagged++;
+      continue;
+    }
+    if (matches.length > 1) {
+      issueUpdates.set(key, 'invalid-source');
+      flagged++;
+      continue;
+    }
+    const row = matches[0];
+    const message = row.message;
+    const eligible =
+      row.role === 'user' &&
+      message !== null &&
+      typeof message === 'object' &&
+      message.id === ref.id &&
+      message.role === 'user' &&
+      typeof message.time === 'number' &&
+      Number.isFinite(message.time) &&
+      message.time === ref.time &&
+      typeof message.text === 'string' &&
+      message.text.trim().length > 0 &&
+      message.text.length <= 2000 &&
+      row.contextText !== null &&
+      row.contextText === message.text &&
+      !message.incomplete &&
+      !message.localMemory &&
+      !message.storyKey &&
+      message.kind !== 'event' &&
+      (message.channel === undefined || message.channel === 'desktop');
+    if (!eligible) {
+      issueUpdates.set(key, 'invalid-source');
+      flagged++;
+      continue;
+    }
+    data.pending.push({
+      id: ref.id,
+      text: message.text as string,
+      time: ref.time,
+      origin: ref.origin,
+    });
+    existingKeys.add(key);
+    removeKeys.add(key);
+    capacity--;
+    restored++;
   }
-  if (!unique.length) return 0;
-  if (data.pending.length + unique.length > 60) {
-    data.memoryPaused = true;
-    return 0;
+
+  if (issueUpdates.size) {
+    for (const ref of data.pendingRefs) {
+      const code = issueUpdates.get(pendingSourceKey(ref));
+      if (code) ref.issue = code;
+    }
   }
-  for (const row of unique) {
-    data.pending.push({ id: row.id, text: row.text, time: row.time, ...(row.origin ? { origin: row.origin } : {}) });
+  if (removeKeys.size) {
+    data.pendingRefs = data.pendingRefs.filter((ref) => !removeKeys.has(pendingSourceKey(ref)));
   }
-  return unique.length;
+  return { restored, deduped, flagged, remainingRefs: data.pendingRefs.length };
+}
+
+export function backfillPendingRefs(
+  data: Pick<RuntimeData, 'pending' | 'pendingRefs' | 'memoryConsent'>,
+  options: {
+    consentTarget: string;
+    readSources: (refs: PendingRef[]) => MemorySourceLookup;
+    retryIssues?: boolean;
+  },
+): BackfillResult {
+  const attempted = new Set<string>();
+  let totalRestored = 0;
+  let totalDeduped = 0;
+  let totalFlagged = 0;
+  while (data.pending.length < MAX_PENDING_TEXT && data.pendingRefs?.length) {
+    const capacity = Math.max(0, MAX_PENDING_TEXT - data.pending.length);
+    const pool = data.pendingRefs.filter(
+      (ref) => (options.retryIssues ? true : !ref.issue) && !attempted.has(pendingSourceKey(ref)),
+    );
+    const candidates = copy(pool.slice(0, capacity));
+    if (!candidates.length) break;
+    for (const ref of candidates) attempted.add(pendingSourceKey(ref));
+    const lookup = options.readSources(candidates);
+    const step = applyBackfillLookup(data, candidates, lookup, options.consentTarget);
+    totalRestored += step.restored;
+    totalDeduped += step.deduped;
+    totalFlagged += step.flagged;
+    if (step.restored === 0 && step.deduped === 0 && step.flagged === 0) break;
+  }
+  return {
+    restored: totalRestored,
+    deduped: totalDeduped,
+    flagged: totalFlagged,
+    remainingRefs: data.pendingRefs?.length ?? 0,
+  };
 }
 
 export type ApplyExtractionResult = {
@@ -747,7 +1066,7 @@ export async function memoryCommand<Signal, Key>(
     if (!c.store.data.routes.memory.enabled) throw Error('请先配置并启用记忆模型');
     if (ports.consentTarget !== undefined && !onlineAllowed(c.store.data, ports.consentTarget))
       throw Error('请在角色手记中允许在线整理');
-    if (!c.store.data.pending.length) {
+    if (!c.store.data.pending.length && !(c.store.data.pendingRefs?.length ?? 0)) {
       if (c.store.data.memoryPaused) c.change((data) => { data.memoryPaused = false; });
     } else {
       await ports.extract();
@@ -762,10 +1081,20 @@ export async function memoryCommand<Signal, Key>(
     if (!current.count || typeof input.snapshotHash !== 'string' || input.snapshotHash !== current.snapshotHash)
       throw Error('记忆或角色已改变，请刷新后再试。');
     const selected = extractionRows(c.store.data, undefined, undefined, ports.memory.randomId, ports.now, strictByOrigin, 'issue');
-    c.cancel('memory', 'mutation');
-    c.change((data) => {
-      data.pending = data.pending.filter((row) => !selected.some((source) => pendingSnapshotMatches(row, source)));
-    });
+    if (selected.length) {
+      c.cancel('memory', 'mutation');
+      c.change((data) => {
+        data.pending = data.pending.filter((row) => !selected.some((source) => pendingSnapshotMatches(row, source)));
+      });
+    } else {
+      const selectedRefs = selectIssueRefs(c.store.data, strictByOrigin);
+      c.cancel('memory', 'mutation');
+      c.change((data) => {
+        data.pendingRefs = (data.pendingRefs ?? []).filter(
+          (ref) => !selectedRefs.some((source) => refSnapshotMatches(ref, source)),
+        );
+      });
+    }
   } else if (command === 'memory:save') {
     c.cancel('memory', 'mutation');
     c.change((data) => {

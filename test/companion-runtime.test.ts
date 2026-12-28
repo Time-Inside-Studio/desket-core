@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { afterChat, canRecordUsage, cancel, clearPending, recordUsage, runJob, trackJob } from '../src/companion-runtime';
+import { afterChat, canRecordUsage, cancel, clearPending, recordUsage, runJob, trackJob, viewData } from '../src/companion-runtime';
 import { extractMemory, isExternalMemoryFailure } from '../src/memory-runtime';
 
 test('job lifecycle tracks success and clears its registration', async () => {
@@ -54,6 +54,8 @@ test('memory ownership and chat cleanup respect current state', () => {
   expect(canRecordUsage('memory', { ...state, memoryCancelReason: 'manual' })).toBe(true);
   const data = {
     pending: [1],
+    pendingRefs: [{ id: 'r1', time: 1 }],
+    pendingUncollected: 3,
     memoryPaused: true,
     qqInbox: [{ status: 'generating', media: ['image'] }],
     outbox: [{ status: 'pending', kind: 'reply' }],
@@ -61,10 +63,18 @@ test('memory ownership and chat cleanup respect current state', () => {
   clearPending(data);
   expect(data).toMatchObject({
     pending: [],
+    pendingRefs: [],
+    pendingUncollected: 0,
     memoryPaused: false,
     qqInbox: [{ status: 'expired', media: [] }],
     outbox: [{ status: 'expired' }],
   });
+  const viewed = viewData(
+    { pending: [1], pendingRefs: [{ id: 'r1' }], outbox: [], image: {}, routes: {} },
+    () => ({ hasKey: false, keyPersisted: false }),
+  );
+  expect('pending' in viewed).toBe(false);
+  expect('pendingRefs' in viewed).toBe(false);
 });
 
 test('extraction ignores stale results and pauses on current failures', async () => {
