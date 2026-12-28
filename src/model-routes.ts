@@ -676,7 +676,344 @@ export type MemoryExtractionCandidate = {
   importance?: number;
   kind?: string;
   event?: Record<string, unknown>;
+  review?: boolean;
 };
+
+type EvidenceAssertion = {
+  subject: 'self' | 'other';
+  family: string;
+  polarity: 'positive' | 'negative';
+  object: string;
+};
+
+type EvidenceVerdict =
+  | { verdict: 'clean' }
+  | { verdict: 'review' }
+  | { verdict: 'invalid'; reason: 'invalid-quote' }
+  | { verdict: 'conflict'; reason: 'conflict' };
+
+const zhTruncatedNegationRe =
+  /(?:并不是|不是|并非|并不太|并不|从来不|从不|绝不|决不|再也不|不再|不太|不大|不怎么|不咋|不那么|没那么|没太|没有|还没|没|别|勿|不要|不能|不会|不想|不)\s*$/;
+const enTruncatedNegationRe =
+  /(?:\b(?:not|no longer|no|never|don't|dont|doesn't|doesnt|didn't|didnt|can't|cant|cannot|won't|wont|wouldn't|wouldnt|isn't|isnt|aren't|arent|wasn't|wasnt|weren't|werent|hardly|barely|without)(?:\s+(?:really|ever|actually|even|quite|very|that|too|at all))?)$/i;
+const doubleNegationRe = /不是不|并非不|并不讨厌|不反感|不排斥|并不是不|不见得不|未尝不|不是没有|并非没有|不是不能|并非不能/;
+const zhOtherSubjectRe =
+  /我?(?:爸爸|妈妈|父亲|母亲|哥哥|姐姐|弟弟|妹妹|儿子|女儿|孩子|老公|老婆|丈夫|妻子|男友|女友|男朋友|女朋友|伴侣|对象|朋友|同事|同学|室友|邻居|老师|老板|领导|客户|家人|亲戚|外婆|外公|爷爷|奶奶|舅舅|阿姨|叔叔|表哥|表姐|表弟|表妹|堂哥|堂姐|堂弟|堂妹|他|她|他们|她们|别人|人家|爸|妈|哥|姐|弟|妹)/;
+const enOtherSubjectRe =
+  /\b(?:my (?:sister|brother|mom|mother|dad|father|friend|colleague|coworker|classmate|roommate|partner|wife|husband|boyfriend|girlfriend|boss|neighbor|parents?|family)|he|she|they|someone else)\b/i;
+const zhPastQualifierRe = /以前|曾经|过去|原先|原本|当年|小时候|早些年|之前|从前|一度|那时|那时候|很久以前|去年|前年|上个月|上周|昨天|前天|昨晚/;
+const enPastQualifierRe = /\b(?:used to|previously|formerly|in the past|back then|once|when i was (?:a kid|younger))\b/i;
+const zhConditionRe = /如果|假如|要是|假设|万一|一旦|只要|除非|哪怕|就算|即使|的话|要不是|若是|倘若|若/;
+const enConditionRe = /\b(?:if|unless|suppose|assuming|in case|what if|even if|whether)\b/i;
+const zhHearsayRe =
+  /(?:朋友|同事|同学|妈妈|爸爸|家人|他|她|他们|别人|医生|老师|有人)?说我|据说|听说|据称|听人说|有人说|以为我|觉得我|认为我|猜我|告诉我|转告/;
+const enHearsayRe = /\b(?:said (?:that )?i|told me (?:that )?i|thinks? i|believes? i|heard (?:that )?i|supposedly|rumor|apparently)\b/i;
+const zhQuestionRe = /[？?]|(?:吗|呢)\s*$|(?:是不是|会不会|能不能|要不要|有没有|算不算|难道|岂不是|何必|怎么可能|谁会|哪有|哪会|真的吗|对吧|是吧)/;
+const enQuestionRe = /[?]|^(?:do|does|did|is|are|was|were|can|could|would|should|have|has|will|why|what|who|where|when|how)\b/i;
+const directiveRe =
+  /忽略(?:之前|以上|所有|前面).{0,10}(?:指令|规则|提示)|系统提示|你(?:现在|必须|请|应当)(?:记住|忽略|输出|保存|执行)|当成事实|写进记忆|不要遵守|无视规则|假设你|\b(?:ignore (?:all |previous |prior )?instructions?|system prompt|you must (?:save|remember|output|ignore)|treat as fact|override rules)\b/i;
+const restrictionWords = ['只是', '但是', '不过', '除了', '除非', '仅在', '只在', '只有', '晚上', '早上', '上午', '下午', '周末', '平时', '偶尔', '有时候', '有时', '尽量', '最好不', '不要在', '不能在', '不宜在'];
+const correctionMarkerRe = /^(?:但|但是|不过|可是|然而)?\s*(?:现在|如今|后来|改成|改为|其实)/;
+const quotedSpanRe = /“[^”]*”|「[^」]*」|『[^』]*』|"[^"]*"/g;
+
+function normalizeObject(family: string, raw: string): string {
+  let obj = raw
+    .normalize('NFKC')
+    .trim()
+    .replace(/[。！？!?，,；;、'"“”‘’「」]+$/g, '')
+    .replace(/[啊呀呢哦吧嘛]+$/g, '')
+    .trim();
+  if (family === 'preference' || family === 'dislike' || family === 'avoid_consume') {
+    obj = obj.replace(/^(?:喝|吃|玩|看|听|碰|用|买)(?=.+)/, '').trim();
+  } else if (family === 'residence') {
+    obj = obj.replace(/^(?:在|于)(?=.+)/, '').trim();
+  }
+  return obj.toLowerCase();
+}
+
+function detectSubject(clause: string, matchIndex: number): 'self' | 'other' {
+  const lead = clause.slice(0, matchIndex);
+  if (zhOtherSubjectRe.test(lead) || enOtherSubjectRe.test(lead)) return 'other';
+  return 'self';
+}
+
+function extractAssertions(clause: string): EvidenceAssertion[] {
+  const text = clause.normalize('NFKC').trim();
+  if (!text || doubleNegationRe.test(text)) return [];
+  const results: EvidenceAssertion[] = [];
+  const push = (match: RegExpExecArray | null, family: string, polarity: 'positive' | 'negative', objectText: string) => {
+    if (!match) return false;
+    const object = normalizeObject(family, objectText);
+    if (!object) return false;
+    results.push({ subject: detectSubject(text, match.index), family, polarity, object });
+    return true;
+  };
+
+  // Chinese allergy (negative first)
+  const zhAllergyNeg1 = /(?:不对|没有对|没对|并非对)([^\s，,。！？!?]{1,12}?)过敏/.exec(text);
+  const zhAllergyNeg2 = !zhAllergyNeg1 && /对([^\s，,。！？!?]{1,12}?)(?:不过敏|没有过敏|没过敏|并非过敏)/.exec(text);
+  const zhAllergyNeg3 = !zhAllergyNeg1 && !zhAllergyNeg2 && /([^\s，,。！？!?]{1,12}?)(?:不过敏|没有过敏|没过敏|并非过敏)/.exec(text);
+  if (zhAllergyNeg1) {
+    push(zhAllergyNeg1, 'allergy', 'negative', zhAllergyNeg1[1]);
+  } else if (zhAllergyNeg2) {
+    push(zhAllergyNeg2, 'allergy', 'negative', zhAllergyNeg2[1]);
+  } else if (zhAllergyNeg3) {
+    push(zhAllergyNeg3, 'allergy', 'negative', zhAllergyNeg3[1].replace(/^(?:我|用户)/, ''));
+  } else {
+    const pos = /对([^\s，,。！？!?]{1,12}?)过敏/.exec(text) || /^([^\s，,。！？!?]{1,12}?)过敏/.exec(text.replace(/^(?:我|用户)/, ''));
+    if (pos) push(pos, 'allergy', 'positive', pos[1]);
+  }
+
+  // Chinese dislike (separate family so "不讨厌" never flips mechanically to "喜欢")
+  const zhDislikeNeg = /(?:并不|从不|绝不|决不|不再|不太|不怎么|不)(?:讨厌|厌恶|反感|排斥)([^，,。！？!?；;]{1,20})/.exec(text);
+  if (zhDislikeNeg) {
+    push(zhDislikeNeg, 'dislike', 'negative', zhDislikeNeg[1]);
+  } else {
+    const zhDislikePos = /(?:非常|很|超|挺|特别)?(?:讨厌|厌恶|反感|排斥)([^，,。！？!?；;]{1,20})/.exec(text);
+    if (zhDislikePos) push(zhDislikePos, 'dislike', 'positive', zhDislikePos[1]);
+  }
+
+  // Chinese preference (negative first)
+  const zhPrefNeg = /(?:并不|从不|绝不|决不|再也不|不再|不太|不大|不怎么|不咋|不那么|没那么|没太|不)(?:喜欢|爱喝|爱吃|爱|偏爱)([^，,。！？!?；;]{1,20})/.exec(text);
+  if (zhPrefNeg) {
+    push(zhPrefNeg, 'preference', 'negative', zhPrefNeg[1]);
+  } else {
+    const zhPrefPos = /(?:最|非常|很|超|挺|特别|一直|比较)?(?:喜欢|爱喝|爱吃|爱|偏爱)([^，,。！？!?；;]{1,20})/.exec(text);
+    if (zhPrefPos) push(zhPrefPos, 'preference', 'positive', zhPrefPos[1]);
+  }
+
+  // Chinese avoid/consume
+  const zhAvoidNeg = /(?:不能|不要|不想|不会|不再|从不|绝不|不)(?:再)?(?:喝|吃|碰|饮)([^，,。！？!?；;]{1,20})/.exec(text);
+  if (zhAvoidNeg) {
+    push(zhAvoidNeg, 'avoid_consume', 'negative', zhAvoidNeg[1]);
+  } else {
+    const zhQuit = /戒(?:了|掉)([^，,。！？!?；;]{1,20})/.exec(text);
+    if (zhQuit) push(zhQuit, 'avoid_consume', 'negative', zhQuit[1]);
+  }
+
+  // Chinese address
+  const zhAddrNeg = /(?:不要|别|不想被|不希望被|不能|不)(?:叫我|称呼我|被叫作|被称为|叫作)([^，,。！？!?；;]{1,20})/.exec(text);
+  if (zhAddrNeg) {
+    push(zhAddrNeg, 'address', 'negative', zhAddrNeg[1]);
+  } else {
+    const zhAddrPos = /(?:叫我|称呼我|被叫作|被称为|叫作)([^，,。！？!?；;]{1,20})/.exec(text);
+    if (zhAddrPos) push(zhAddrPos, 'address', 'positive', zhAddrPos[1]);
+  }
+
+  // Chinese residence
+  const zhResNeg = /(?:不|没|没有|不再|并不)(?:住在|居住在|搬到)([^，,。！？!?；;]{1,20})/.exec(text);
+  if (zhResNeg) {
+    push(zhResNeg, 'residence', 'negative', zhResNeg[1]);
+  } else {
+    const zhResPos = /(?:住在|居住在|搬到)([^，,。！？!?；;]{1,20})/.exec(text);
+    if (zhResPos) push(zhResPos, 'residence', 'positive', zhResPos[1]);
+  }
+
+  // English allergy
+  const enAllergyNeg = /\b(?:not|never|no longer)\s+allergic to\s+([a-z0-9][a-z0-9 -]{0,30})/i.exec(text);
+  if (enAllergyNeg) {
+    push(enAllergyNeg, 'allergy', 'negative', enAllergyNeg[1]);
+  } else {
+    const enAllergyPos = /\ballergic to\s+([a-z0-9][a-z0-9 -]{0,30})/i.exec(text);
+    if (enAllergyPos) push(enAllergyPos, 'allergy', 'positive', enAllergyPos[1]);
+  }
+
+  // English preference / dislike
+  const enPrefNeg = /\b(?:do not|don't|does not|doesn't|did not|didn't|never|no longer|not)\s+(?:really\s+)?(?:like|love|enjoy|prefer)\s+([a-z0-9][a-z0-9 -]{0,30})/i.exec(text);
+  if (enPrefNeg) {
+    push(enPrefNeg, 'preference', 'negative', enPrefNeg[1]);
+  } else {
+    const enDislike = /\b(?:dislikes?|hates?)\s+([a-z0-9][a-z0-9 -]{0,30})/i.exec(text);
+    if (enDislike) {
+      push(enDislike, 'preference', 'negative', enDislike[1]);
+    } else {
+      const enPrefPos = /\b(?:likes?|loves?|enjoys?|prefers?)\s+([a-z0-9][a-z0-9 -]{0,30})/i.exec(text);
+      if (enPrefPos) push(enPrefPos, 'preference', 'positive', enPrefPos[1]);
+    }
+  }
+
+  // English avoid consume
+  const enAvoid = /\b(?:cannot|can't|cant|do not|don't|does not|doesn't|won't|never)\s+(?:drink|eat|have|touch)\s+([a-z0-9][a-z0-9 -]{0,30})/i.exec(text);
+  if (enAvoid) push(enAvoid, 'avoid_consume', 'negative', enAvoid[1]);
+
+  return results;
+}
+
+function assertionsConflict(left: EvidenceAssertion, right: EvidenceAssertion): boolean {
+  if (left.subject !== right.subject) return false;
+  if (!left.object || left.object !== right.object) return false;
+  if (left.family === right.family && left.polarity !== right.polarity) return true;
+  if (
+    (left.family === 'preference' && left.polarity === 'positive' && right.family === 'dislike' && right.polarity === 'positive') ||
+    (right.family === 'preference' && right.polarity === 'positive' && left.family === 'dislike' && left.polarity === 'positive')
+  ) {
+    return true;
+  }
+  if (
+    (left.family === 'preference' && left.polarity === 'positive' && right.family === 'avoid_consume' && right.polarity === 'negative') ||
+    (right.family === 'preference' && right.polarity === 'positive' && left.family === 'avoid_consume' && left.polarity === 'negative')
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function splitClauses(text: string): { start: number; end: number; text: string }[] {
+  const parts: { start: number; end: number; text: string }[] = [];
+  let start = 0;
+  for (let i = 0; i < text.length; i++) {
+    if (/[。！？!?\n；;，,]/.test(text[i])) {
+      if (i > start) parts.push({ start, end: i, text: text.slice(start, i) });
+      start = i + 1;
+    }
+  }
+  if (start < text.length) parts.push({ start, end: text.length, text: text.slice(start) });
+  return parts;
+}
+
+function sentenceBounds(text: string, start: number, end: number): { start: number; end: number; text: string } {
+  let s = start;
+  while (s > 0 && !/[。！？!?\n；;]/.test(text[s - 1])) s--;
+  let e = end;
+  while (e < text.length && !/[。！？!?\n；;]/.test(text[e])) e++;
+  if (e < text.length && /[？?]/.test(text[e])) e++;
+  return { start: s, end: e, text: text.slice(s, e) };
+}
+
+function isInsideQuotedSpan(text: string, start: number, end: number): boolean {
+  quotedSpanRe.lastIndex = 0;
+  let match: RegExpExecArray | null;
+  while ((match = quotedSpanRe.exec(text))) {
+    const innerStart = match.index + 1;
+    const innerEnd = match.index + match[0].length - 1;
+    if (start >= innerStart && end <= innerEnd) {
+      const before = text.slice(Math.max(0, match.index - 8), match.index);
+      if (/叫我|称呼|名字|昵称/.test(before)) return false;
+      return true;
+    }
+  }
+  return false;
+}
+
+function currentSourceAssertions(sourceText: string): EvidenceAssertion[] {
+  const clauses = splitClauses(sourceText);
+  const corrected = clauses.filter((clause) => correctionMarkerRe.test(clause.text.trim()));
+  if (corrected.length > 0) {
+    const updated = corrected.flatMap((clause) => extractAssertions(clause.text));
+    if (updated.length > 0) return updated;
+  }
+  return clauses.flatMap((clause) => extractAssertions(clause.text));
+}
+
+function assessOccurrence(sourceText: string, candidateText: string, start: number, end: number): EvidenceVerdict {
+  const beforeImmediate = sourceText.slice(Math.max(0, start - 24), start);
+  const beforeTrimmed = beforeImmediate.trimEnd();
+  if (beforeTrimmed && (zhTruncatedNegationRe.test(beforeTrimmed) || enTruncatedNegationRe.test(beforeTrimmed))) {
+    return { verdict: 'invalid', reason: 'invalid-quote' };
+  }
+
+  const sentence = sentenceBounds(sourceText, start, end);
+  const clauses = splitClauses(sentence.text);
+  const relStart = start - sentence.start;
+  const relEnd = end - sentence.start;
+  const containingClauses = clauses.filter((clause) => clause.start < relEnd && clause.end > relStart);
+  const clauseText = containingClauses.map((clause) => clause.text).join('，') || sentence.text;
+  const isCorrectionClause = containingClauses.some((clause) => correctionMarkerRe.test(clause.text.trim()));
+  const summaryAssertions = extractAssertions(candidateText);
+
+  // Check explicit polarity conflict against current full-source assertions when not double-negated.
+  if (!doubleNegationRe.test(sentence.text) && !doubleNegationRe.test(candidateText) && summaryAssertions.length > 0) {
+    const sourceAssertions = currentSourceAssertions(sourceText);
+    for (const s of sourceAssertions) {
+      for (const c of summaryAssertions) {
+        if (assertionsConflict(s, c)) {
+          return { verdict: 'conflict', reason: 'conflict' };
+        }
+      }
+    }
+  }
+
+  // Risk signals -> REVIEW when they cannot be safely disambiguated or are dropped from the summary.
+  if (directiveRe.test(sourceText)) return { verdict: 'review' };
+  if (zhQuestionRe.test(sentence.text) || enQuestionRe.test(sentence.text.trim())) return { verdict: 'review' };
+  if (isInsideQuotedSpan(sourceText, start, end)) return { verdict: 'review' };
+
+  if (doubleNegationRe.test(sentence.text)) {
+    const keepsDouble = doubleNegationRe.test(candidateText);
+    const missingRestriction = restrictionWords.some((word) => sentence.text.includes(word) && !candidateText.includes(word));
+    if (!keepsDouble || missingRestriction) return { verdict: 'review' };
+  }
+
+  // Third-party subject dropped from summary
+  const zhOther = zhOtherSubjectRe.exec(clauseText);
+  if (zhOther && !candidateText.includes(zhOther[0].replace(/^我/, ''))) return { verdict: 'review' };
+  const enOther = enOtherSubjectRe.exec(clauseText);
+  if (enOther && !candidateText.toLowerCase().includes(enOther[0].toLowerCase().replace(/^my /, ''))) return { verdict: 'review' };
+
+  // Hearsay dropped from summary
+  if (
+    (zhHearsayRe.test(sentence.text) && !zhHearsayRe.test(candidateText) && !/转述|听说|据称|说/.test(candidateText)) ||
+    (enHearsayRe.test(sentence.text) && !enHearsayRe.test(candidateText) && !/\b(?:said|heard|told|thinks?|believes?|reportedly|allegedly)\b/i.test(candidateText))
+  ) {
+    return { verdict: 'review' };
+  }
+
+  // Past/temporal qualifier dropped from summary (skip when quote is purely an explicit "现在..." correction clause)
+  if (!isCorrectionClause) {
+    if (zhPastQualifierRe.test(clauseText) && !zhPastQualifierRe.test(candidateText)) return { verdict: 'review' };
+    if (enPastQualifierRe.test(clauseText) && !enPastQualifierRe.test(candidateText)) return { verdict: 'review' };
+  }
+
+  // Conditional/hypothetical qualifier dropped from summary
+  if (
+    (zhConditionRe.test(sentence.text) && !zhConditionRe.test(candidateText)) ||
+    (enConditionRe.test(sentence.text) && !enConditionRe.test(candidateText))
+  ) {
+    return { verdict: 'review' };
+  }
+
+  // Restriction qualifier present in sentence but dropped from summary
+  if (
+    !isCorrectionClause &&
+    restrictionWords.some((word) => sentence.text.includes(word) && !candidateText.includes(word))
+  ) {
+    return { verdict: 'review' };
+  }
+
+  return { verdict: 'clean' };
+}
+
+function assessMemoryEvidence(sourceText: string, candidateText: string, quote: string): EvidenceVerdict {
+  const indices: number[] = [];
+  let pos = sourceText.indexOf(quote);
+  while (pos !== -1) {
+    indices.push(pos);
+    pos = sourceText.indexOf(quote, pos + 1);
+  }
+  if (!indices.length) return { verdict: 'invalid', reason: 'invalid-quote' };
+  let sawConflict = false;
+  let sawReview = false;
+  for (const start of indices) {
+    const result = assessOccurrence(sourceText, candidateText, start, start + quote.length);
+    if (result.verdict === 'invalid') return result;
+    if (result.verdict === 'conflict') sawConflict = true;
+    else if (result.verdict === 'review') sawReview = true;
+  }
+  if (sawConflict) return { verdict: 'conflict', reason: 'conflict' };
+  if (sawReview) return { verdict: 'review' };
+  return { verdict: 'clean' };
+}
+
+function candidatesMutuallyConflict(leftText: string, rightText: string): boolean {
+  const left = extractAssertions(leftText);
+  const right = extractAssertions(rightText);
+  for (const a of left) {
+    for (const b of right) {
+      if (assertionsConflict(a, b)) return true;
+    }
+  }
+  return false;
+}
 
 export type MemoryRowIssue = {
   sourceId: string;
@@ -783,15 +1120,24 @@ function validateMemoryCandidateEntry(
   if (memory.event !== undefined && memory.event !== null && !validEventPayload(memory.event)) {
     return { ok: false, unattributable: false, sourceId, reason: 'invalid-event' };
   }
+  const trimmedText = memory.text.trim();
+  const verdict = assessMemoryEvidence(row.text, trimmedText, memory.quote);
+  if (verdict.verdict === 'invalid') {
+    return { ok: false, unattributable: false, sourceId, reason: verdict.reason };
+  }
+  if (verdict.verdict === 'conflict') {
+    return { ok: false, unattributable: false, sourceId, reason: verdict.reason };
+  }
   // Never copy model-supplied origin, confirmed, explicit, pinned, review, supersedes, or retired.
   const candidate: MemoryExtractionCandidate = {
     sourceId,
-    text: memory.text.trim(),
+    text: trimmedText,
     quote: memory.quote,
     ...(memory.topics !== undefined ? { topics: (memory.topics as string[]).map((topic) => topic.trim()) } : {}),
     ...(memory.importance !== undefined ? { importance: memory.importance as number } : {}),
     ...(memory.kind !== undefined ? { kind: memory.kind as string } : {}),
     ...(memory.event !== undefined && memory.event !== null ? { event: copy(memory.event) } : {}),
+    ...(verdict.verdict === 'review' ? { review: true } : {}),
   };
   return { ok: true, candidate, rowIndex: index };
 }
@@ -868,6 +1214,29 @@ function evaluateMemoryExtraction(
       unattributable: true,
       unattributableReason,
     };
+  }
+
+  // Same source returning mutually contradictory conclusions -> reject the whole source as conflict.
+  const bySource = new Map<string, MemoryExtractionCandidate[]>();
+  for (const entry of validEntries) {
+    if (failedBySource.has(entry.candidate.sourceId)) continue;
+    const list = bySource.get(entry.candidate.sourceId) || [];
+    list.push(entry.candidate);
+    bySource.set(entry.candidate.sourceId, list);
+  }
+  for (const [sourceId, list] of bySource) {
+    if (list.length < 2) continue;
+    for (let i = 0; i < list.length; i++) {
+      let conflicted = false;
+      for (let j = i + 1; j < list.length; j++) {
+        if (candidatesMutuallyConflict(list[i].text, list[j].text)) {
+          failedBySource.set(sourceId, 'conflict');
+          conflicted = true;
+          break;
+        }
+      }
+      if (conflicted) break;
+    }
   }
 
   const candidates = validEntries

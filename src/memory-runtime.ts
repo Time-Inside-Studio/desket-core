@@ -91,7 +91,7 @@ export function localCommand(data: MemoryData, user: Pending, session: Session, 
     const source = { ...user, text: intent.text, origin: origin(session) };
     const previous = previousAttribute(data, intent.text, source);
     const memory = putMemory(data, {
-      text: intent.text, origin: source.origin, sources: [user.id], explicit: true, supersedes: previous?.id,
+      text: intent.text, origin: source.origin, sources: [user.id], explicit: true, supersedes: previous?.id, sourceTime: user.time,
     }, ports, user.time);
     return { message: '已经记在手记里了', changed: true, id: memory?.mentions === 0 ? memory.id : undefined };
   }
@@ -295,10 +295,11 @@ export function recordChat(
 }
 
 export type ApplyExtractionResult = {
-  status: 'empty' | 'saved' | 'partial' | 'invalid-all' | 'unattributable' | 'stale' | 'blocked-forgotten';
+  status: 'empty' | 'saved' | 'review' | 'partial' | 'invalid-all' | 'unattributable' | 'stale' | 'blocked-forgotten';
   changes: string[];
   addedCount: number;
   updatedCount: number;
+  reviewCount: number;
   blockedCount: number;
   eventAddedCount: number;
   eventDroppedLimitCount: number;
@@ -315,6 +316,7 @@ const emptyApplyResult = (
   changes: [],
   addedCount: 0,
   updatedCount: 0,
+  reviewCount: 0,
   blockedCount: 0,
   eventAddedCount: 0,
   eventDroppedLimitCount: 0,
@@ -394,10 +396,13 @@ export function applyExtractionOutcome<Event extends { enabled: boolean; memoryI
     .sort((left, right) => (rowOrder.get(left.sourceId) ?? 0) - (rowOrder.get(right.sourceId) ?? 0));
 
   const seenPerSource = new Set<string>();
+  const batchCreatedIds = new Set<string>();
   const changes: string[] = [];
   let addedCount = 0;
   let updatedCount = 0;
+  let reviewCount = 0;
   let blockedCount = 0;
+  let skippedRiskOnFormal = 0;
   let eventAddedCount = 0;
   let eventDroppedLimitCount = 0;
 
@@ -410,8 +415,20 @@ export function applyExtractionOutcome<Event extends { enabled: boolean; memoryI
     if (seenPerSource.has(dedupKey)) continue;
     seenPerSource.add(dedupKey);
 
-    const previous = previousAttribute(data, text, source);
-    const review = requiresReview(text + ' ' + source.text) || !!(previous?.pinned || previous?.confirmed);
+    // Assess candidate and source risk BEFORE previousAttribute, dedup writes, or event creation.
+    const baseReview = item.review === true || requiresReview(text + ' ' + source.text);
+    const previous = baseReview ? undefined : previousAttribute(data, text, source);
+    const cannotProveNewer = !!(
+      previous &&
+      (previous.sourceTime === undefined ||
+        !Number.isFinite(source.time) ||
+        source.time < previous.sourceTime ||
+        (source.time === previous.sourceTime && !batchCreatedIds.has(previous.id)))
+    );
+    const review = baseReview || cannotProveNewer || !!(previous?.pinned || previous?.confirmed);
+    const supersedes = review && (baseReview || cannotProveNewer) ? undefined : previous?.id;
+
+    const existingIds = new Set(data.memories.map((row) => row.id));
     const memory = putMemory(
       data,
       {
@@ -421,26 +438,33 @@ export function applyExtractionOutcome<Event extends { enabled: boolean; memoryI
         kind: item.kind,
         origin: source.origin,
         sources: [source.id],
-        pinned: explicit,
+        pinned: explicit && !review,
         explicit: explicit && !review,
-        supersedes: previous?.id,
+        supersedes,
+        sourceTime: source.time,
         review,
       },
       ports,
       now(),
     );
     if (!memory) {
-      blockedCount++;
+      if (review) skippedRiskOnFormal++;
+      else blockedCount++;
       continue;
     }
-    if (!memory.mentions) {
+    if (memory.review) {
+      reviewCount++;
+      continue;
+    }
+    if (!existingIds.has(memory.id)) {
+      batchCreatedIds.add(memory.id);
       classify(memory, item.kind, source.time);
       changes.push(memory.id);
       addedCount++;
     } else {
       updatedCount++;
     }
-    if (!memory.review && preparedEvents.has(item)) {
+    if (preparedEvents.has(item)) {
       if (data.events.length < 200) {
         const event = makeEvent(item.event, memory.id, source.id);
         if (!data.events.some((old) => old.title === event.title && old.when === event.when)) {
@@ -467,14 +491,17 @@ export function applyExtractionOutcome<Event extends { enabled: boolean; memoryI
   const status: ApplyExtractionResult['status'] =
     failedBySource.size > 0
       ? 'partial'
-      : addedCount === 0 && updatedCount === 0 && blockedCount > 0
-        ? 'blocked-forgotten'
-        : 'saved';
+      : addedCount === 0 && updatedCount === 0 && reviewCount > 0
+        ? 'review'
+        : addedCount === 0 && updatedCount === 0 && skippedRiskOnFormal === 0 && blockedCount > 0
+          ? 'blocked-forgotten'
+          : 'saved';
   return {
     status,
     changes,
     addedCount,
     updatedCount,
+    reviewCount,
     blockedCount,
     eventAddedCount,
     eventDroppedLimitCount,
@@ -503,13 +530,22 @@ export function applyExtraction<Event extends { enabled: boolean; memoryId?: str
     const source = activeRows.find((row) => row.id === item.sourceId);
     if (!source || !item.text) continue;
     const text = String(item.text);
-    const previous = previousAttribute(data, text, source);
-    const review = requiresReview(text + ' ' + source.text) || !!(previous?.pinned || previous?.confirmed);
+    const baseReview = item.review === true || requiresReview(text + ' ' + source.text);
+    const previous = baseReview ? undefined : previousAttribute(data, text, source);
+    const olderSource = !!(
+      previous &&
+      previous.sourceTime !== undefined &&
+      Number.isFinite(source.time) &&
+      source.time < previous.sourceTime
+    );
+    const review = baseReview || olderSource || !!(previous?.pinned || previous?.confirmed);
+    const supersedes = review && (baseReview || olderSource) ? undefined : previous?.id;
+    const existingIds = new Set(data.memories.map((row) => row.id));
     const memory = putMemory(data, {
       text, topics: item.topics, importance: item.importance, kind: item.kind, origin: source.origin,
-      sources: [source.id], pinned: explicit, explicit: explicit && !review, supersedes: previous?.id, review,
+      sources: [source.id], pinned: explicit && !review, explicit: explicit && !review, supersedes, sourceTime: source.time, review,
     }, ports, now());
-    if (memory && !memory.mentions) {
+    if (memory && !memory.review && !existingIds.has(memory.id)) {
       classify(memory, item.kind, source.time);
       changes.push(memory.id);
     }
@@ -737,15 +773,25 @@ export async function memoryCommand<Signal, Key>(
         const memory = data.memories.find((row) => row.id === input.id);
         if (!memory) throw Error('记忆不存在');
         if (typeof input.text === 'string') {
-          if (!input.text.trim() || input.text.length > 600) throw Error('记忆须为1–600字');
-          const fingerprint = ports.memory.hash(input.text.trim());
+          const nextText = input.text.trim();
+          if (!nextText || input.text.length > 600) throw Error('记忆须为1–600字');
+          const fingerprint = ports.memory.hash(nextText);
           if (fingerprint !== memory.fingerprint && !data.forgotten.includes(memory.fingerprint)) {
             if (data.forgotten.length >= 10000) throw Error('遗忘标记已满');
             data.forgotten.push(memory.fingerprint);
           }
-          const changed = memory.text !== input.text.trim();
-          if (changed) memory.topics = [];
-          memory.text = input.text.trim();
+          const changed = memory.text !== nextText;
+          if (changed) {
+            memory.topics = [];
+            if (memory.supersedes) {
+              const previous = data.memories.find((row) => row.id === memory.supersedes);
+              const nextAttr = attribute(nextText);
+              if (!previous || !nextAttr || attribute(previous.text) !== nextAttr || previous.text === nextText) {
+                delete memory.supersedes;
+              }
+            }
+          }
+          memory.text = nextText;
           memory.confirmed = true;
           memory.review = false;
           if (changed) classify(memory, undefined, ports.now());

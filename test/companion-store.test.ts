@@ -267,3 +267,183 @@ test('applyExtractionOutcome enforces decision table, row order, dedup, event ca
   expect(s5.memories).toHaveLength(0);
   expect(s5.pending).toHaveLength(0);
 });
+
+test('MEM-04: risky candidate never mutates formal memory, never creates event, and review cannot masquerade as confirmed or evict formal items', () => {
+  const origin = { sessionId: 'A', timelineId: 't1', timelineOrder: 1, startedAt: 1 };
+  const validEvent = (ev: any, memoryId: string, sourceId?: string) => ({
+    enabled: false,
+    confirmed: false,
+    memoryId,
+    sourceId,
+    title: ev.title,
+    when: ev.when,
+  });
+
+  // 1. Existing formal memory + same-text risky candidate with event -> formal memory unchanged field-by-field, no event.
+  const s1 = data();
+  const formal = putMemory(s1, { text: '用户喜欢咖啡', origin, sources: ['old'], importance: 60 }, uniquePorts, 10)!;
+  const snapshotBefore = structuredClone(formal);
+  s1.pending = [{ id: 'risk1', text: '朋友说我喜欢咖啡', time: 20, origin }] as any;
+  const r1 = applyExtractionOutcome(
+    s1,
+    {
+      kind: 'complete',
+      explicitEmpty: false,
+      candidates: [{ sourceId: 'risk1', text: '用户喜欢咖啡', quote: '喜欢咖啡', review: true, event: { title: '咖啡节', when: '2026-10-01T09:00' } }],
+      failedSources: [],
+      unattributable: false,
+    },
+    structuredClone(s1.pending),
+    false,
+    uniquePorts,
+    () => 99,
+    validEvent,
+    { verifyPending: true },
+  );
+  expect(s1.memories).toHaveLength(1);
+  expect(s1.memories[0]).toEqual(snapshotBefore);
+  expect(s1.events).toHaveLength(0);
+  expect(r1.addedCount).toBe(0);
+  expect(r1.updatedCount).toBe(0);
+
+  // 2. Reverse: formal candidate hitting existing same-text review stays review and reports status=review (never saved).
+  const s2 = data();
+  const rev = putMemory(s2, { text: '用户喜欢咖啡', origin, sources: ['old-rev'], review: true }, uniquePorts, 10)!;
+  expect(rev.review).toBe(true);
+  s2.pending = [{ id: 'norm1', text: '我喜欢咖啡', time: 20, origin }] as any;
+  const r2 = applyExtractionOutcome(
+    s2,
+    {
+      kind: 'complete',
+      explicitEmpty: false,
+      candidates: [{ sourceId: 'norm1', text: '用户喜欢咖啡', quote: '喜欢咖啡' }],
+      failedSources: [],
+      unattributable: false,
+    },
+    structuredClone(s2.pending),
+    false,
+    uniquePorts,
+    () => 30,
+    validEvent,
+    { verifyPending: true },
+  );
+  expect(r2.status).toBe('review');
+  expect(r2.addedCount).toBe(0);
+  expect(r2.updatedCount).toBe(0);
+  expect(r2.reviewCount).toBe(1);
+  expect(s2.memories).toHaveLength(1);
+  expect(s2.memories[0].review).toBe(true);
+  expect(s2.memories[0].confirmed).toBeUndefined();
+  expect(visible(s2.memories, { id: 'A', timelineId: 't1', timelineOrder: 1, createdAt: 1 })).toEqual([]);
+
+  // 3. Explicit + pinned cannot turn a review item into confirmed.
+  const s3 = data();
+  const explicitRev = putMemory(s3, { text: '用户花生过敏', origin, sources: ['exp'], explicit: true, pinned: true, review: true }, uniquePorts, 10)!;
+  expect(explicitRev.review).toBe(true);
+  expect(explicitRev.confirmed).toBeUndefined();
+  expect(explicitRev.pinned).toBe(false);
+
+  // 4. Duplicate review deduplicates only against review.
+  const dupRev = putMemory(s3, { text: '用户花生过敏', origin, sources: ['exp2'], review: true }, uniquePorts, 20)!;
+  expect(dupRev).toBe(explicitRev);
+  expect(dupRev.review).toBe(true);
+  expect(dupRev.sources).toEqual(['exp', 'exp2']);
+  expect(s3.memories).toHaveLength(1);
+
+  // 5. Capacity full: saving a review item must NOT evict any formal memory and throws without mutating list.
+  const s4 = data();
+  for (let i = 0; i < 1000; i++) {
+    putMemory(s4, { text: '正式事项' + i, importance: 10 }, uniquePorts, i + 1);
+  }
+  const formalIds = s4.memories.map((m) => m.id);
+  expect(() => putMemory(s4, { text: '待确认花生过敏', review: true }, uniquePorts, 2000)).toThrow(/容量/);
+  expect(s4.memories).toHaveLength(1000);
+  expect(s4.memories.map((m) => m.id)).toEqual(formalIds);
+});
+
+test('MEM-04: old message retry or legacy backfill cannot supersede newer value; reversed same-batch preserves input order', () => {
+  const origin = { sessionId: 'A', timelineId: 't1', timelineOrder: 1, startedAt: 1 };
+  const validEvent = (ev: any, memoryId: string, sourceId?: string) => ({
+    enabled: false,
+    confirmed: false,
+    memoryId,
+    sourceId,
+    title: ev.title,
+    when: ev.when,
+  });
+
+  // 1. "叫我小林" (t=100) failed -> "叫我小周" (t=200) active -> retry "叫我小林" (t=100) must not supersede 小周.
+  const s1 = data();
+  s1.pending = [{ id: 'n2', text: '叫我小周', time: 200, origin }] as any;
+  applyExtractionOutcome(
+    s1,
+    { kind: 'complete', explicitEmpty: false, candidates: [{ sourceId: 'n2', text: '叫我小周', quote: '叫我小周' }], failedSources: [], unattributable: false },
+    structuredClone(s1.pending),
+    false,
+    uniquePorts,
+    () => 500,
+    validEvent,
+    { verifyPending: true },
+  );
+  s1.pending = [{ id: 'n1', text: '叫我小林', time: 100, origin }] as any;
+  const retryOld = applyExtractionOutcome(
+    s1,
+    { kind: 'complete', explicitEmpty: false, candidates: [{ sourceId: 'n1', text: '叫我小林', quote: '叫我小林' }], failedSources: [], unattributable: false },
+    structuredClone(s1.pending),
+    false,
+    uniquePorts,
+    () => 600,
+    validEvent,
+    { verifyPending: true },
+  );
+  expect(retryOld.status).toBe('review');
+  const lin = s1.memories.find((m) => m.text === '叫我小林')!;
+  expect(lin.review).toBe(true);
+  expect(lin.supersedes).toBeUndefined();
+  expect(visible(s1.memories, { id: 'A', timelineId: 't1', timelineOrder: 1, createdAt: 1 }).map((m) => m.text)).toEqual(['叫我小周']);
+
+  // 2. Legacy memory without sourceTime cannot be silently superseded by backfill.
+  const s2 = data();
+  putMemory(s2, { text: '叫我小周', origin, sources: ['legacy'] }, uniquePorts, 1000);
+  s2.pending = [{ id: 'old-b', text: '叫我小林', time: 100, origin }] as any;
+  applyExtractionOutcome(
+    s2,
+    { kind: 'complete', explicitEmpty: false, candidates: [{ sourceId: 'old-b', text: '叫我小林', quote: '叫我小林' }], failedSources: [], unattributable: false },
+    structuredClone(s2.pending),
+    false,
+    uniquePorts,
+    () => 2000,
+    validEvent,
+    { verifyPending: true },
+  );
+  expect(s2.memories.find((m) => m.text === '叫我小林')!.review).toBe(true);
+  expect(s2.memories.find((m) => m.text === '叫我小林')!.supersedes).toBeUndefined();
+  expect(visible(s2.memories, { id: 'A', timelineId: 't1', timelineOrder: 1, createdAt: 1 }).map((m) => m.text)).toEqual(['叫我小周']);
+
+  // 3. Same batch two rows returned reversed: input order [小林, 小周] -> 小周 is the active address.
+  const s3 = data();
+  s3.pending = [
+    { id: 'b1', text: '叫我小林', time: 100, origin },
+    { id: 'b2', text: '叫我小周', time: 200, origin },
+  ] as any;
+  applyExtractionOutcome(
+    s3,
+    {
+      kind: 'complete',
+      explicitEmpty: false,
+      candidates: [
+        { sourceId: 'b2', text: '叫我小周', quote: '叫我小周' },
+        { sourceId: 'b1', text: '叫我小林', quote: '叫我小林' },
+      ],
+      failedSources: [],
+      unattributable: false,
+    },
+    structuredClone(s3.pending),
+    false,
+    uniquePorts,
+    () => 300,
+    validEvent,
+    { verifyPending: true },
+  );
+  expect(visible(s3.memories, { id: 'A', timelineId: 't1', timelineOrder: 1, createdAt: 1 }).map((m) => m.text)).toEqual(['叫我小周']);
+});

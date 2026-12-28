@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { association, bound, describe, items, legacyRetrieve, limits, rank } from '../src/memory-recall';
+import { association, bound, describe, items, legacyRetrieve, limits, rank, visible } from '../src/memory-recall';
 
 type Memory = { id: string; text: string; topics: string[]; pinned?: boolean; importance: number; updated: number };
 
@@ -26,4 +26,14 @@ test('recall bounds enforce item and character caps while counting omissions', (
   expect(bounded.countLimited).toBe(1);
   expect(bounded.characterLimited).toBe(1);
   expect(legacyRetrieve({ memories: rows }, '温水', tokenize).map(row => row.id)).toEqual(bounded.selected.map(row => row.m.id));
+});
+
+test('MEM-04: review entries are excluded from visible recall and cannot hide superseded formal items before confirmation', () => {
+  const old = { id: 'old', text: '叫我小林', topics: [], importance: 50, updated: 1, pinned: true };
+  const pending = { id: 'rev', text: '叫我小周', topics: [], importance: 80, updated: 2, review: true, supersedes: 'old', pinned: true };
+  expect(visible([old, pending]).map(row => row.id)).toEqual(['old']);
+  expect(rank(visible([old, pending]), '叫我', null, tokenize).map(row => row.m.id)).toEqual(['old']);
+  expect(legacyRetrieve({ memories: visible([old, pending]) }, '叫我', tokenize).map(row => row.id)).toEqual(['old']);
+  const confirmed = { ...pending, review: false };
+  expect(visible([old, confirmed]).map(row => row.id)).toEqual(['rev']);
 });

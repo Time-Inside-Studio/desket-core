@@ -122,6 +122,7 @@ export type Memory = {
   review?: boolean;
   confirmed?: boolean;
   lastRecalledAt?: number;
+  sourceTime?: number;
   id: string;
   fingerprint: string;
   text: string;
@@ -149,6 +150,7 @@ export type MemoryInput = {
   explicit?: boolean;
   review?: boolean;
   supersedes?: string;
+  sourceTime?: number;
   text?: unknown;
   topics?: unknown;
   importance?: unknown;
@@ -190,37 +192,70 @@ export function putMemory(data: MemoryData, input: MemoryInput, ports: MemoryPor
   const fingerprint = ports.hash(text);
   const normalized = factText(text);
   const mark = ports.hash('exact:' + normalized);
+  const isReview = input.review === true;
+  const effectiveExplicit = input.explicit === true && !isReview;
+  const inputSourceTime =
+    typeof input.sourceTime === 'number' && Number.isFinite(input.sourceTime) ? input.sourceTime : undefined;
+  const incomingSources = (input.sources || []).filter((source): source is string => typeof source === 'string');
   // Legacy broad marks still protect old profiles. A deliberate user entry can override them.
   const blocked = [fingerprint, mark, ...describe(text).keys.map(key => ports.hash('fact:' + key))];
-  if (!input.explicit && blocked.some(key => data.forgotten.includes(key))) return null;
-  if (input.explicit) data.forgotten = data.forgotten.filter(key => key !== fingerprint && key !== mark);
-  const existing = data.memories.find(memory =>
-    !memory.retired && memory.origin?.sessionId === input.origin?.sessionId &&
-    (memory.fingerprint === fingerprint || factText(memory.text) === normalized) &&
-    !data.memories.some(row => row.supersedes === memory.id && !row.review));
-  if (existing) {
-    existing.mentions++;
-    if (input.explicit) {
-      existing.review = false;
-      existing.confirmed = true;
+  if (!effectiveExplicit && blocked.some(key => data.forgotten.includes(key))) return null;
+  if (effectiveExplicit) data.forgotten = data.forgotten.filter(key => key !== fingerprint && key !== mark);
+
+  const sameFact = (memory: Memory) =>
+    !memory.retired &&
+    memory.origin?.sessionId === input.origin?.sessionId &&
+    (memory.fingerprint === fingerprint || factText(memory.text) === normalized);
+  const existingConfirmed = data.memories.find(
+    memory => sameFact(memory) && !memory.review && !data.memories.some(row => row.supersedes === memory.id && !row.review),
+  );
+  const existingReview = data.memories.find(memory => sameFact(memory) && !!memory.review);
+
+  // Risky/review candidates never boost, merge sources into, pin, or alter an existing formal memory.
+  if (isReview) {
+    if (existingConfirmed) return null;
+    if (existingReview) {
+      existingReview.updated = now;
+      existingReview.sources = [...new Set([...existingReview.sources, ...incomingSources])].slice(-12);
+      return existingReview;
     }
-    classify(existing, existing.kind, now);
-    existing.updated = now;
-    existing.pinned ||= input.pinned === true;
-    existing.sources = [
-      ...new Set([
-        ...existing.sources,
-        ...(input.sources || []).filter((source): source is string => typeof source === 'string'),
-      ]),
-    ].slice(-12);
-    return existing;
+  } else if (existingConfirmed) {
+    existingConfirmed.mentions++;
+    if (effectiveExplicit) {
+      existingConfirmed.review = false;
+      existingConfirmed.confirmed = true;
+    }
+    classify(existingConfirmed, existingConfirmed.kind, now);
+    existingConfirmed.updated = now;
+    if (inputSourceTime !== undefined && (existingConfirmed.sourceTime === undefined || inputSourceTime >= existingConfirmed.sourceTime)) {
+      existingConfirmed.sourceTime = inputSourceTime;
+    }
+    existingConfirmed.pinned ||= input.pinned === true;
+    existingConfirmed.sources = [...new Set([...existingConfirmed.sources, ...incomingSources])].slice(-12);
+    return existingConfirmed;
+  } else if (existingReview) {
+    if (effectiveExplicit) {
+      existingReview.review = false;
+      existingReview.confirmed = true;
+      existingReview.pinned ||= input.pinned === true;
+      if (input.supersedes) existingReview.supersedes = input.supersedes;
+      if (inputSourceTime !== undefined && (existingReview.sourceTime === undefined || inputSourceTime >= existingReview.sourceTime)) {
+        existingReview.sourceTime = inputSourceTime;
+      }
+      classify(existingReview, existingReview.kind, now);
+    }
+    existingReview.updated = now;
+    existingReview.sources = [...new Set([...existingReview.sources, ...incomingSources])].slice(-12);
+    return existingReview;
   }
+
   const memory: Memory = {
     id: ports.randomId(),
     ...(input.origin ? { origin: input.origin } : {}),
-    ...(input.explicit ? { confirmed: true } : {}),
-    ...(input.review && !input.explicit ? { review: true } : {}),
+    ...(effectiveExplicit ? { confirmed: true } : {}),
+    ...(isReview ? { review: true } : {}),
     ...(input.supersedes ? { supersedes: input.supersedes } : {}),
+    ...(inputSourceTime !== undefined ? { sourceTime: inputSourceTime } : {}),
     fingerprint,
     text,
     topics: Array.isArray(input.topics)
@@ -230,13 +265,17 @@ export function putMemory(data: MemoryData, input: MemoryInput, ports: MemoryPor
           .map((topic) => topic.slice(0, 40))
       : [],
     importance: Math.max(0, Math.min(100, Number(input.importance) || 50)),
-    sources: (input.sources || []).filter((source): source is string => typeof source === 'string').slice(0, 12),
-    pinned: input.pinned === true,
+    sources: incomingSources.slice(0, 12),
+    pinned: !isReview && input.pinned === true,
     created: now,
     updated: now,
     mentions: 0,
   };
   classify(memory, input.kind);
+  // Storing a review item must never evict any formal memory or mutate the list on failure.
+  if (isReview && (data.memories.length >= 1000 || ports.byteLength(JSON.stringify([...data.memories, memory])) > 4 * 1024 * 1024)) {
+    throw new Error('记忆容量已满，无法保存待确认记忆，请先清理');
+  }
   data.memories.push(memory);
   while (data.memories.length > 1000 || ports.byteLength(JSON.stringify(data.memories)) > 4 * 1024 * 1024) {
     const removable = data.memories.filter(
@@ -246,7 +285,10 @@ export function putMemory(data: MemoryData, input: MemoryInput, ports: MemoryPor
       row.importance + Math.min(20, row.mentions * 2) + Math.max(0, 20 - (now - row.updated) / 86400000);
     removable.sort((left, right) => weight(left) - weight(right) || left.updated - right.updated);
     const victim = removable[0];
-    if (!victim || victim.id === memory.id) throw new Error('记忆容量已满且没有更低权重的可淘汰项，请清理或取消置顶');
+    if (!victim || victim.id === memory.id) {
+      data.memories = data.memories.filter((row) => row.id !== memory.id);
+      throw new Error('记忆容量已满且没有更低权重的可淘汰项，请清理或取消置顶');
+    }
     data.memories = data.memories.filter((row) => row.id !== victim.id);
   }
   return memory;

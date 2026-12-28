@@ -253,3 +253,57 @@ test('route:test fails on unattributable or invalid extraction outcome instead o
     memoryCommand(context, 'route:test', { role: 'memory', provider: 'chat', baseUrl: 'https://example.test', model: 'm' }, ports),
   ).rejects.toThrow();
 });
+
+test('MEM-04: pinning review does not confirm it, confirming activates supersedes, changing attribute clears supersedes, rejecting preserves formal memory', async () => {
+  const { context, ports, data } = fixture();
+  let seq = 0;
+  ports.memory.randomId = () => 'm' + ++seq;
+  const origin: MemoryOrigin = { sessionId: 'A', timelineId: 't1', timelineOrder: 1, startedAt: 10 };
+  const old = putMemory(data as any, { text: '叫我小林', origin, sources: ['s1'], pinned: true }, ports.memory, 100)!;
+  const pendingRev = putMemory(
+    data as any,
+    { text: '叫我小周', origin, sources: ['s2'], review: true, supersedes: old.id },
+    ports.memory,
+    200,
+  )!;
+
+  // 1. Only pinning does NOT confirm review item.
+  await memoryCommand(context, 'memory:save', { id: pendingRev.id, pinned: true }, ports);
+  expect(pendingRev.pinned).toBe(true);
+  expect(pendingRev.review).toBe(true);
+  expect(pendingRev.confirmed).toBeUndefined();
+  const { visible } = await import('../src/memory-recall');
+  expect(visible(data.memories as any).map((m: any) => m.text)).toEqual(['叫我小林']);
+
+  // 2. Rejecting review item does NOT retire or pollute formal memory.
+  await memoryCommand(context, 'memory:delete', { id: pendingRev.id }, ports);
+  expect(old.retired).toBeUndefined();
+  expect(old.sources).toEqual(['s1']);
+  expect(visible(data.memories as any).map((m: any) => m.text)).toEqual(['叫我小林']);
+
+  // 3. Re-add pending review and confirm with same text -> activates supersedes.
+  const pendingConfirm = putMemory(
+    data as any,
+    { text: '叫我小陈', origin, sources: ['s3'], review: true, supersedes: old.id },
+    ports.memory,
+    300,
+  )!;
+  await memoryCommand(context, 'memory:save', { id: pendingConfirm.id, text: '叫我小陈' }, ports);
+  expect(pendingConfirm.review).toBe(false);
+  expect(pendingConfirm.confirmed).toBe(true);
+  expect(pendingConfirm.supersedes).toBe(old.id);
+  expect(visible(data.memories as any).map((m: any) => m.text)).toEqual(['叫我小陈']);
+
+  // 4. Editing a pending correction into an unrelated attribute clears supersedes so old fact stays visible.
+  const base = putMemory(data as any, { text: '住在上海', origin, sources: ['r1'], pinned: true }, ports.memory, 400)!;
+  const wrongAttr = putMemory(
+    data as any,
+    { text: '住在杭州', origin, sources: ['r2'], review: true, supersedes: base.id },
+    ports.memory,
+    500,
+  )!;
+  await memoryCommand(context, 'memory:save', { id: wrongAttr.id, text: '喜欢喝红茶' }, ports);
+  expect(wrongAttr.review).toBe(false);
+  expect(wrongAttr.supersedes).toBeUndefined();
+  expect(visible(data.memories as any).map((m: any) => m.text)).toEqual(expect.arrayContaining(['住在上海', '喜欢喝红茶']));
+});
