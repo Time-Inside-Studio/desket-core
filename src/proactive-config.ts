@@ -2,6 +2,7 @@ import { isSessionId } from './chat-session';
 import { outputLimit } from './generation-limits';
 
 type ProactiveConfig = {
+  reality: { enabled: boolean; location: boolean; weather: boolean; important: boolean; care: boolean; city: string };
   messagingEnabled: boolean;
   followupEnabled: boolean;
   checkInEnabled: boolean;
@@ -30,6 +31,7 @@ type ProactiveState = {
 };
 
 const defaults = (): ProactiveConfig => ({
+  reality: { enabled: false, location: false, weather: false, important: false, care: false, city: '' },
   messagingEnabled: false,
   followupEnabled: true,
   checkInEnabled: false,
@@ -74,6 +76,13 @@ function config(value: Record<string, any> = {}, old: ProactiveConfig = defaults
     throw Error('主动关心开关、渠道、间隔或未回复上限无效');
   }
   outputLimit(out.maxOutputTokens);
+  const reality = out.reality ?? defaults().reality;
+  if (typeof reality.city !== 'string' || reality.city.length > 64 ||
+      ![reality.enabled, reality.location, reality.weather, reality.important, reality.care].every(flag => typeof flag === 'boolean')) {
+    throw Error('现实状态设置无效');
+  }
+  const { enabled, location, weather, important, care, city } = reality;
+  out.reality = { enabled, location, weather, important, care, city: city.trim() };
   const normalized = out as Record<string, any>;
   normalized.enabled = out.messagingEnabled && out.careEnabled;
   return Object.fromEntries(Object.keys(defaults()).map((key) => [key, normalized[key]])) as ProactiveConfig;

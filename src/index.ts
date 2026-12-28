@@ -23,6 +23,7 @@ export * as memoryRuntime from './memory-runtime';
 export * as importantEvents from './important-events';
 export * as proactiveConfig from './proactive-config';
 export * as proactive from './proactive-runtime';
+export * as realityContext from './reality-context';
 export * as reminders from './reminders-runtime';
 export * as canon from './canon-factory';
 export * as canonFacts from './canon-facts';
