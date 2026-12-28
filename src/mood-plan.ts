@@ -844,6 +844,24 @@ export function createMood({ pack, canon: Canon, boundaries }: MoodServices) {
     return reconcile(null, { stats, text }, 'fallback').plan || fallbackPlan(stats);
   }
 
+  function fitPlanningItems(items: unknown[], limit = 1500) {
+    const kept: string[] = [];
+    let used = 0;
+
+    for (const item of items) {
+      if (typeof item !== 'string' || !item) continue;
+
+      const added = kept.length ? item.length + 1 : item.length;
+
+      if (used + added > limit) continue;
+
+      kept.push(item);
+      used += added;
+    }
+
+    return kept.join('\n');
+  }
+
   function context({
     text = '',
     history = [],
@@ -867,21 +885,18 @@ export function createMood({ pack, canon: Canon, boundaries }: MoodServices) {
         settings: stats.settings,
         story: stats.story,
         scene: config.scene,
+        planningSummary: true,
       },
       3,
     );
 
     if (canon.error) throw new Error(canon.error);
 
-    const personality = [
-      profile.identity.summary,
-      ...profile.styleRules.map((r) => r.text),
-      profile.playerRelationship?.instruction,
-      profile.worldview.find((r) => r.id === 'game')?.fact,
-    ]
-      .filter(Boolean)
-      .join('\n')
-      .slice(0, 1500);
+    const personality = Array.isArray(canon.planningItems)
+      ? fitPlanningItems(canon.planningItems)
+      : typeof profile.identity?.summary === 'string'
+        ? profile.identity.summary.slice(0, 1500)
+        : '';
 
     let prior = null;
     try {

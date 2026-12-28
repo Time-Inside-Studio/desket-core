@@ -16,6 +16,7 @@ type Story = { unlockedGroups?: unknown; drunk?: boolean };
 type Appearance = { outfit?: string; pose?: string; adultMode?: boolean };
 type CanonInput = Appearance & {
   relevantOnly?: boolean;
+  planningSummary?: boolean;
   settings?: Appearance;
   scene?: string;
   story?: Story;
@@ -159,11 +160,21 @@ function create(pack: { manifest: any; read: (name: string) => any }, { hash }: 
       .slice(0, Math.min(10, Math.max(0, limit)))
       .map((v) => v.row);
   }
+  const ruleText = (rule: Rule) => rule.text || rule.fact || rule.instruction;
+  function planningItems(context: Context) {
+    return [
+      profile.identity?.summary,
+      ...(profile.styleRules as Rule[]).filter((rule) => factAllowed(rule, context)).map(ruleText),
+      ...(profile.worldview as Array<Rule & { id?: string }>)
+        .filter((rule) => rule?.id === 'game' && factAllowed(rule, context))
+        .map(ruleText),
+    ].filter((line): line is string => typeof line === 'string' && line.length > 0);
+  }
   function profileSummary(input: CanonInput = {}) {
     const context = normalizeContext(input),
       profileRules = [...profile.styleRules, ...profile.worldview]
         .filter((rule) => factAllowed(rule, context))
-        .map((rule) => rule.text || rule.fact || rule.instruction),
+        .map(ruleText),
       lines = [];
     let used = 0;
     for (const line of [
@@ -244,6 +255,7 @@ function create(pack: { manifest: any; read: (name: string) => any }, { hash }: 
       sourceIds: [...new Set([...factSamples.flatMap((f) => f.sourceIds || []), ...found.samples.map((r) => r.id)])],
       story: normalizeStory(input.story),
       error: '',
+      ...(input.planningSummary ? { planningItems: planningItems(c) } : {}),
     };
   }
   const Facts = createFacts({

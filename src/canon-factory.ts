@@ -323,7 +323,12 @@ function createCanon({
   }
 
   function summaryRuleAllowed(rule: any, context: any) {
-    return ruleAllowed(rule, context) && rule.sourceIds.every((id: string) => sourceAllowed(id, context));
+    return (
+      !!rule &&
+      Array.isArray(rule.sourceIds) &&
+      rule.sourceIds.every((id: unknown) => typeof id === 'string' && sourceAllowed(id, context)) &&
+      ruleAllowed(rule, context)
+    );
   }
 
   function allowed(row: any, input: any = {}) {
@@ -593,6 +598,18 @@ function createCanon({
     return summaryData(input).text;
   }
 
+  function planningItems(context: any) {
+    const player = profile.playerRelationship;
+    return [
+      profile.identity?.summary,
+      ...profile.styleRules.filter((rule: any) => summaryRuleAllowed(rule, context)).map((rule: any) => rule.text),
+      player?.instruction && summaryRuleAllowed(player, context) ? player.instruction : '',
+      ...profile.worldview
+        .filter((rule: any) => rule?.id === 'game' && summaryRuleAllowed(rule, context))
+        .map((rule: any) => rule.fact),
+    ].filter((line): line is string => typeof line === 'string' && line.length > 0);
+  }
+
   function buildContext(input: any = {}, limit = 8) {
     if (loadError)
       return {
@@ -645,6 +662,7 @@ function createCanon({
       ],
       story: context.story,
       error: loadError,
+      ...(input.planningSummary ? { planningItems: planningItems(context) } : {}),
     };
   }
 
