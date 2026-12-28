@@ -138,25 +138,42 @@ export function extractionRows(
     : copy(data.pending.slice(0, extractionSize));
 }
 
+function pendingSourceKey(row: Pending): string {
+  return `${row.origin?.sessionId ?? ''}\0${row.origin?.timelineId ?? ''}\0${row.id}`;
+}
+
 export function recordChat(
   data: RuntimeData,
   user: Pending,
   used: string[],
   successful: boolean,
   now: () => number,
-): void {
+  batch?: Pending[],
+): number {
   for (const memory of data.memories)
     if (used.includes(memory.id)) {
       memory.lastRecalledAt = now();
       memory.mentions++;
     }
-  if (successful && data.automaticMemory && data.routes.memory.enabled) {
-    if (data.pending.length >= 60) {
-      data.memoryPaused = true;
-      return;
-    }
-    data.pending.push({ id: user.id, text: user.text, time: user.time, ...(user.origin ? { origin: user.origin } : {}) });
+  if (!successful || !data.automaticMemory || !data.routes.memory.enabled) return 0;
+  const candidates = batch === undefined ? [user] : batch;
+  const seen = new Set(data.pending.map(pendingSourceKey));
+  const unique: Pending[] = [];
+  for (const row of candidates) {
+    const key = pendingSourceKey(row);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    unique.push(row);
   }
+  if (!unique.length) return 0;
+  if (data.pending.length + unique.length > 60) {
+    data.memoryPaused = true;
+    return 0;
+  }
+  for (const row of unique) {
+    data.pending.push({ id: row.id, text: row.text, time: row.time, ...(row.origin ? { origin: row.origin } : {}) });
+  }
+  return unique.length;
 }
 
 export function applyExtraction<Event extends { enabled: boolean; memoryId?: string; title: string; when: string }>(

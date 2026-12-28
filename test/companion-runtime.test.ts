@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { canRecordUsage, cancel, clearPending, recordUsage, runJob, trackJob } from '../src/companion-runtime';
+import { afterChat, canRecordUsage, cancel, clearPending, recordUsage, runJob, trackJob } from '../src/companion-runtime';
 import { extractMemory } from '../src/memory-runtime';
 
 test('job lifecycle tracks success and clears its registration', async () => {
@@ -104,4 +104,40 @@ test('extraction ignores stale results and pauses on current failures', async ()
     }),
   ).rejects.toThrow('failure');
   expect(paused).toBe(1);
+});
+
+test('afterChat forwards optional batch once while updating lastChat once', () => {
+  let changes = 0;
+  const calls: { user: unknown; successful: boolean; batch?: unknown[] }[] = [];
+  const data = {
+    proactive: { lastChat: 0 },
+    pending: [],
+    memoryPaused: false,
+    outbox: [],
+  };
+  const owner = {
+    mood: { validate: (plan: unknown) => plan },
+    appearanceRequests: { clear() {} },
+    change(update: (d: typeof data) => void) {
+      changes++;
+      update(data);
+    },
+    cancel() {},
+    analyze: async () => {},
+    proactiveService: () => null,
+    reminderService: () => null,
+    memoryService: () => ({
+      afterChat(_owner: unknown, user: unknown, successful: boolean, batch?: unknown[]) {
+        calls.push({ user, successful, batch });
+      },
+    }),
+  };
+  const batch = [
+    { id: 'm1', text: '港口捡到小猫', time: 1 },
+    { id: 'm2', text: '是白色的', time: 2 },
+  ];
+  afterChat(owner, () => 42, batch[1], { id: 'a1', text: '好啊' }, '', true, false, batch);
+  expect(changes).toBe(1);
+  expect(data.proactive.lastChat).toBe(42);
+  expect(calls).toEqual([{ user: batch[1], successful: true, batch }]);
 });

@@ -79,3 +79,47 @@ test('a later correction follows its timeline and keeps the earlier point of vie
   expect(visible(state.memories, later).map(row => row.text)).toEqual(['叫我阿树']);
   expect(visible(state.memories, session).map(row => row.text)).toEqual(['叫我小树']);
 });
+
+test('recordChat enqueues an optional batch in order, deduplicates by source, updates mentions once, and rejects partial overflow', () => {
+  const state = data();
+  const origin = { sessionId: 's1', timelineId: 't1', timelineOrder: 1, startedAt: 100 };
+  const memory = putMemory(state, { text: '港口有猫', sources: ['seed'] }, uniquePorts, 1)!;
+  const beforeMentions = memory.mentions;
+  const batch = [
+    { id: 'm1', text: '港口捡猫', time: 10, origin },
+    { id: 'm2', text: '白色的', time: 20, origin },
+    { id: 'm2', text: '白色的重复', time: 21, origin },
+    { id: 'm3', text: '叫雪球', time: 30, origin },
+  ];
+  const added = recordChat(state, batch[3], [memory.id], true, () => 99, batch);
+  expect(added).toBe(3);
+  expect(memory.mentions).toBe(beforeMentions + 1);
+  expect(memory.lastRecalledAt).toBe(99);
+  expect(state.pending).toEqual([batch[0], batch[1], batch[3]]);
+
+  // Same IDs in another session/timeline remain distinct, same source is skipped.
+  const otherOrigin = { sessionId: 's2', timelineId: 't1', timelineOrder: 2, startedAt: 200 };
+  const addedAgain = recordChat(state, batch[0], [memory.id], true, () => 100, [
+    batch[0],
+    { id: 'm1', text: '另一会话同ID', time: 40, origin: otherOrigin },
+  ]);
+  expect(addedAgain).toBe(1);
+  expect(state.pending).toHaveLength(4);
+  expect(state.pending[3]).toEqual({ id: 'm1', text: '另一会话同ID', time: 40, origin: otherOrigin });
+
+  // Explicit empty batch updates mentions only and does not enqueue user.
+  expect(recordChat(state, { id: 'm4', text: '不该入队', time: 50, origin }, [memory.id], true, () => 101, [])).toBe(0);
+  expect(state.pending).toHaveLength(4);
+
+  // Capacity overflow pauses without partial commit.
+  while (state.pending.length < 59) {
+    state.pending.push({ id: 'pad-' + state.pending.length, text: 'pad', time: 50 });
+  }
+  const overflow = recordChat(state, { id: 'o2', text: 'overflow-2', time: 61, origin }, [], true, () => 102, [
+    { id: 'o1', text: 'overflow-1', time: 60, origin },
+    { id: 'o2', text: 'overflow-2', time: 61, origin },
+  ]);
+  expect(overflow).toBe(0);
+  expect(state.memoryPaused).toBe(true);
+  expect(state.pending).toHaveLength(59);
+});

@@ -47,7 +47,7 @@ type CompanionOwner = {
     | null
     | undefined;
   reminderService(): { tick(owner: CompanionOwner, now: number): unknown } | null | undefined;
-  memoryService(): { afterChat(owner: CompanionOwner, user: unknown, successful: boolean): void } | null | undefined;
+  memoryService(): { afterChat(owner: CompanionOwner, user: unknown, successful: boolean, batch?: unknown[]): void } | null | undefined;
 };
 
 export function clearPendingChat(owner: CompanionOwner) {
@@ -72,11 +72,12 @@ export function afterChat(
   context = '',
   successful = true,
   analyzePresentation = false,
+  batch?: unknown[],
 ) {
   owner.change((data) => {
     data.proactive.lastChat = now();
   });
-  owner.memoryService()?.afterChat(owner, user, successful);
+  owner.memoryService()?.afterChat(owner, user, successful, batch);
   if (analyzePresentation) void owner.analyze(assistant, context);
 }
 
