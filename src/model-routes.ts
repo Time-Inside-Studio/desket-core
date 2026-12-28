@@ -320,6 +320,15 @@ function moodBody(
   defaultState: () => any,
   defaultNames: () => any,
 ) {
+  let requestContext = context;
+  let contextPolicy: { planningPolicy?: unknown; policy?: unknown } | undefined;
+  if (context && typeof context === 'object' && !Array.isArray(context) && Object.hasOwn(context, '_policy')) {
+    const { _policy, ...rest } = context;
+    if (_policy && typeof _policy === 'object' && !Array.isArray(_policy)) contextPolicy = _policy;
+    requestContext = rest;
+  }
+  const planningPolicy = typeof contextPolicy?.planningPolicy === 'string' ? contextPolicy.planningPolicy : mood.planningPolicy;
+  const policy = typeof contextPolicy?.policy === 'string' ? contextPolicy.policy : mood.policy;
   const table = mood.table(labels),
     schema: any = {
       expressions: ['neutral'],
@@ -329,16 +338,16 @@ function moodBody(
       happiness: 0,
       desktopAction: 'none',
     };
-  const appearance = !!context?.appearanceContext;
+  const appearance = !!requestContext?.appearanceContext;
   const desktopRule =
     'happiness=当前角色开心程度0平静/不开心、1轻微、2开心、3明显开心，勿照搬用户或普通问候。desktopAction仅none/hug；当下接受拥抱请求或主动亲近、安慰可hug，否定、假设、引用、回忆或拒绝选none，勿强制拥抱。';
-  const wardrobeRule = context?.appearanceContext?.explicitWardrobeRequest
+  const wardrobeRule = requestContext?.appearanceContext?.explicitWardrobeRequest
     ? '\nexplicitWardrobeRequest 是本轮从台词识别的当前衣橱请求。它只指目标衣装，不代表角色已行动。依据人设选择 accept、decline 或 defer，勿把前一子句对旧衣装的否定当成对后一句新衣装的否定。执行目标由应用本地核对。'
     : '';
   const inputRule =
     '\n' +
     desktopRule +
-    (context?.currentInput ? '\n' + inputInstruction : '') +
+    (requestContext?.currentInput ? '\n' + inputInstruction : '') +
     (appearance ? '\n' + appearanceInstruction : '') +
     wardrobeRule;
   if (appearance) schema.appearance = null;
@@ -357,7 +366,7 @@ function moodBody(
             '只返回心情JSON：' +
               JSON.stringify(schema) +
               '。expressions选1至3个合法ID，通常一个；仅明确语义转折才多个，勿编造事件。\n' +
-              mood.planningPolicy +
+              planningPolicy +
               '\n表情规则表（when适用，avoid排除，dependencies前提）：' +
               JSON.stringify(
                 table.map(({ id, when, avoid, dependencies, alias }: any) => ({
@@ -379,7 +388,7 @@ function moodBody(
               inputRule,
           ),
         },
-        { role: 'user', content: JSON.stringify(context) },
+        { role: 'user', content: JSON.stringify(requestContext) },
       ],
     };
   const criteria = Object.fromEntries(table.map((row: any) => [row.id, row.name]));
@@ -389,10 +398,10 @@ function moodBody(
       rules: modelPrompts.compose(
         'presentation',
         config.prompt,
-        mood.policy + (appearance ? '\n' + (characterState || defaultState()).instruction : '') + inputRule,
+        policy + (appearance ? '\n' + (characterState || defaultState()).instruction : '') + inputRule,
       ),
       expressionRules: table,
-      context,
+      context: requestContext,
     },
     questions: {
       phases: {
@@ -429,7 +438,7 @@ function moodBody(
         criteria: { none: '没有拥抱', hug: '本轮拥抱' },
       },
       ...(appearance
-        ? appearanceQuestions(context.appearanceContext, characterState, characterState || defaultNames())
+        ? appearanceQuestions(requestContext.appearanceContext, characterState, characterState || defaultNames())
         : {}),
     },
   };

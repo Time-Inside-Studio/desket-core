@@ -4,6 +4,7 @@ import { createMood } from '../src/mood-plan';
 import { moodBody } from '../src/model-routes';
 import { generateDialogue, type ModelDialoguePorts } from '../src/model-dialogue';
 import { profiles } from '../src/expression';
+import { copy } from '../src/snapshot-value';
 
 const boundaries = (text: string) => new Set([0, text.length]);
 const defaultState = () => ({ instruction: '' });
@@ -199,12 +200,18 @@ async function captureRound({
   canon,
   mood,
   stats,
+  config = {},
+  routePrompt,
+  spreadAndCopy = false,
 }: {
   adapter: string;
   pack: { read(name: string): any };
   canon: any;
   mood: any;
   stats: Record<string, unknown>;
+  config?: Record<string, unknown>;
+  routePrompt?: string;
+  spreadAndCopy?: boolean;
 }) {
   let dialoguePrompt = '';
   const ports: ModelDialoguePorts = {
@@ -228,9 +235,10 @@ async function captureRound({
     note() {},
   };
 
+  const chatConfig = { model: 'test-model', scene: 'home', ...config };
   await generateDialogue(
     {
-      config: { model: 'test-model', scene: 'home' },
+      config: chatConfig,
       history: [],
       text: '你好',
       mode: 'chat',
@@ -239,14 +247,17 @@ async function captureRound({
     ports,
   );
 
-  const moodCtx = mood.context({
+  const rawMoodCtx = mood.context({
     text: '你好',
     history: [],
     stats,
-    config: { scene: 'home' },
+    config: { scene: 'home', ...config },
   });
+  const moodCtx = spreadAndCopy
+    ? { ...copy(rawMoodCtx), currentInput: { dialogue: '你好', action: '' } }
+    : rawMoodCtx;
   const chatBody = moodBody(
-    { provider: 'chat', model: 'test-model', maxOutputTokens: 1024 },
+    { provider: 'chat', model: 'test-model', maxOutputTokens: 1024, ...(routePrompt !== undefined ? { prompt: routePrompt } : {}) },
     moodCtx,
     undefined,
     mood,
@@ -255,7 +266,7 @@ async function captureRound({
     defaultNames,
   );
   const jevBody = moodBody(
-    { provider: 'jev', model: 'test-model', maxOutputTokens: 1024 },
+    { provider: 'jev', model: 'test-model', maxOutputTokens: 1024, ...(routePrompt !== undefined ? { prompt: routePrompt } : {}) },
     moodCtx,
     undefined,
     mood,
@@ -701,4 +712,411 @@ test('bunji-v1 filters styleRules, playerRelationship and game worldview via sum
   expect(nonArraySrcMood.context({ text: '你好', stats: { careEnabled: false } }).canon).not.toContain(
     'NON_ARRAY_SOURCE_PLAYER',
   );
+});
+
+test('storyContext isolates context from daily canon/relationship and excludes daily interactionInstruction across chat and JEV', async () => {
+  const pack = makeLayeredPack({
+    identitySummary: 'DAILY_BASE_IDENTITY',
+    styleRules: [
+      { id: 'pub', text: 'DAILY_PUBLIC_STYLE' },
+      { id: 'unlocked', text: 'DAILY_GATED_STYLE', requiresGroups: ['Message_2'] },
+    ],
+    worldview: [
+      { id: 'game', fact: 'DAILY_PUBLIC_GAME_WORLD' },
+      { id: 'game', fact: 'DAILY_GATED_GAME_WORLD', requiresGroups: ['Message_2'] },
+    ],
+    playerRelationship: { instruction: 'DAILY_UNUSED_PLAYER_REL' },
+  });
+  const baseCanon = createCanon({ pack, hash: () => 'rev-story-layered' });
+  let buildContextCalls = 0;
+  const spyCanon = {
+    ...baseCanon,
+    buildContext(input: Record<string, unknown>, limit: number) {
+      buildContextCalls++;
+      return baseCanon.buildContext(input, limit);
+    },
+  };
+  const mood = createMood({ pack, canon: spyCanon, boundaries });
+
+  const meetStory = {
+    character: 'STORY_CHAR_NAME',
+    player: 'STORY_PLAYER_NAME',
+    base: 'STORY_BASE_DESC',
+    relationship: 'STORY_MEET_REL',
+    attitude: 'STORY_MEET_ATTITUDE',
+    address: 'STORY_MEET_ADDRESS',
+    speech: 'STORY_MEET_SPEECH',
+    goal: 'STORY_MEET_GOAL',
+    voice: {
+      personality: 'STORY_VOICE_PERSONALITY',
+      habits: 'STORY_VOICE_HABITS',
+      rhythm: 'STORY_VOICE_RHYTHM',
+      catchphrases: ['STORY_VOICE_CATCHPHRASE_OMIT'],
+      examples: [{ cue: 'STORY_EXAMPLE_CUE_OMIT', line: 'STORY_EXAMPLE_LINE_OMIT' }],
+      sourceIds: ['STORY_VOICE_SOURCE_OMIT'],
+    },
+    experiences: ['STORY_MEET_EXP'],
+    lore: ['STORY_MEET_LORE'],
+  };
+
+  const datingStory = {
+    ...meetStory,
+    relationship: 'STORY_DATING_REL',
+    attitude: 'STORY_DATING_ATTITUDE',
+    address: 'STORY_DATING_ADDRESS',
+    goal: 'STORY_DATING_GOAL',
+    experiences: ['STORY_MEET_EXP', 'STORY_DATING_EXP'],
+    lore: ['STORY_DATING_LORE'],
+  };
+
+  const statsWithDailyUnlocked = {
+    settings: { outfit: 'coat', pose: 'standing' },
+    story: { unlockedGroups: ['Message_2'] },
+    careEnabled: false,
+  };
+
+  // 1) 初见（即使日常组已解锁）
+  const meetRound = await captureRound({
+    adapter: 'layered-v1',
+    pack,
+    canon: spyCanon,
+    mood,
+    stats: statsWithDailyUnlocked,
+    config: { storyContext: meetStory, memoryPolicy: 'isolated' },
+    routePrompt: 'CUSTOM_ROUTE_PROMPT',
+    spreadAndCopy: true,
+  });
+
+  // Red light #1: context 必须只含节点资料，不能串入日常人设/日常关系/日常场景规则
+  for (const text of [meetRound.dialoguePrompt, meetRound.chatUser, meetRound.jevText]) {
+    expect(text).not.toContain('DAILY_BASE_IDENTITY');
+    expect(text).not.toContain('DAILY_PUBLIC_STYLE');
+    expect(text).not.toContain('DAILY_GATED_STYLE');
+    expect(text).not.toContain('DAILY_PUBLIC_GAME_WORLD');
+    expect(text).not.toContain('DAILY_GATED_GAME_WORLD');
+    expect(text).not.toContain('DAILY_REL_INSTRUCTION');
+    expect(text).not.toContain('DAILY_SCENE_INSTRUCTION');
+    expect(text).not.toContain('DAILY_INTERACTION_INSTRUCTION');
+    expect(text).not.toContain('DAILY_UNUSED_PLAYER_REL');
+    expect(text).toContain('STORY_MEET_REL');
+    expect(text).toContain('STORY_MEET_ADDRESS');
+    expect(text).toContain('STORY_MEET_ATTITUDE');
+    expect(text).toContain('STORY_MEET_SPEECH');
+    expect(text).toContain('STORY_MEET_GOAL');
+    expect(text).toContain('STORY_CHAR_NAME');
+    expect(text).toContain('STORY_PLAYER_NAME');
+    expect(text).toContain('STORY_BASE_DESC');
+    expect(text).toContain('STORY_VOICE_PERSONALITY');
+    expect(text).toContain('STORY_VOICE_HABITS');
+    expect(text).toContain('STORY_VOICE_RHYTHM');
+    expect(text).toContain('STORY_MEET_EXP');
+    expect(text).toContain('STORY_MEET_LORE');
+  }
+  // 节点分支不得调用日常 Canon.buildContext（captureRound 中 generateDialogue 与 mood.context 均应为 0 次）
+  expect(buildContextCalls).toBe(0);
+  expect(meetRound.chatJson.relationship).toBe('STORY_MEET_REL');
+  expect(meetRound.chatJson.sceneRule).toBe('');
+  expect(meetRound.jevContext.relationship).toBe('STORY_MEET_REL');
+  expect(meetRound.jevContext.sceneRule).toBe('');
+  for (const text of [meetRound.chatUser, meetRound.jevText]) {
+    expect(text).not.toContain('STORY_VOICE_CATCHPHRASE_OMIT');
+    expect(text).not.toContain('STORY_EXAMPLE_CUE_OMIT');
+    expect(text).not.toContain('STORY_EXAMPLE_LINE_OMIT');
+    expect(text).not.toContain('STORY_VOICE_SOURCE_OMIT');
+    expect(text).not.toContain('[object Object]');
+    // 内部策略字段严禁落入请求数据
+    expect(text).not.toContain('DAILY_PLANNING_POLICY');
+    expect(text).not.toContain('DAILY_JEV_POLICY');
+    expect(text).not.toContain('优先级：程序确认状态');
+  }
+  expect(Object.keys(meetRound.chatJson).some((k) => k.toLowerCase().includes('policy'))).toBe(false);
+  expect(Object.keys(meetRound.jevContext).some((k) => k.toLowerCase().includes('policy'))).toBe(false);
+
+  // Red light #2: 普通 system 与 JEV state.rules 不得串入 DAILY_INTERACTION_INSTRUCTION，但保留通用优先级、格式规则、表情表与用户提示
+  expect(meetRound.chatSystem).not.toContain('DAILY_INTERACTION_INSTRUCTION');
+  expect(meetRound.chatSystem).toContain('优先级：程序确认状态');
+  expect(meetRound.chatSystem).toContain('DAILY_PLANNING_POLICY');
+  expect(meetRound.chatSystem).toContain('expressions选1至3个合法ID');
+  expect(meetRound.chatSystem).toContain('when concern');
+  expect(meetRound.chatSystem).toContain('happiness=');
+  expect(meetRound.chatSystem).toContain('CUSTOM_ROUTE_PROMPT');
+
+  expect(meetRound.jevRules).not.toContain('DAILY_INTERACTION_INSTRUCTION');
+  expect(meetRound.jevRules).toContain('优先级：程序确认状态');
+  expect(meetRound.jevRules).toContain('DAILY_JEV_POLICY');
+  expect(meetRound.jevRules).toContain('DAILY_HUMOR_POLICY');
+  expect(meetRound.jevRules).toContain('happiness=');
+  expect(meetRound.jevRules).toContain('CUSTOM_ROUTE_PROMPT');
+
+  // 2) 推进到亲近节点
+  const datingRound = await captureRound({
+    adapter: 'layered-v1',
+    pack,
+    canon: spyCanon,
+    mood,
+    stats: statsWithDailyUnlocked,
+    config: { storyContext: datingStory, memoryPolicy: 'isolated' },
+    spreadAndCopy: true,
+  });
+  expect(buildContextCalls).toBe(0);
+  for (const text of [datingRound.dialoguePrompt, datingRound.chatUser, datingRound.jevText]) {
+    expect(text).toContain('STORY_DATING_REL');
+    expect(text).toContain('STORY_DATING_ADDRESS');
+    expect(text).toContain('STORY_DATING_EXP');
+    expect(text).toContain('STORY_DATING_LORE');
+    expect(text).not.toContain('STORY_MEET_REL');
+    expect(text).not.toContain('STORY_MEET_ADDRESS');
+    expect(text).not.toContain('DAILY_REL_INSTRUCTION');
+  }
+  expect(datingRound.chatSystem).not.toContain('DAILY_INTERACTION_INSTRUCTION');
+  expect(datingRound.jevRules).not.toContain('DAILY_INTERACTION_INSTRUCTION');
+
+  // 3) 回到初见节点
+  const backToMeetRound = await captureRound({
+    adapter: 'layered-v1',
+    pack,
+    canon: spyCanon,
+    mood,
+    stats: statsWithDailyUnlocked,
+    config: { storyContext: meetStory, memoryPolicy: 'isolated' },
+    spreadAndCopy: true,
+  });
+  expect(buildContextCalls).toBe(0);
+  for (const text of [backToMeetRound.dialoguePrompt, backToMeetRound.chatUser, backToMeetRound.jevText]) {
+    expect(text).toContain('STORY_MEET_REL');
+    expect(text).toContain('STORY_MEET_ADDRESS');
+    expect(text).not.toContain('STORY_DATING_REL');
+    expect(text).not.toContain('STORY_DATING_ADDRESS');
+    expect(text).not.toContain('STORY_DATING_EXP');
+    expect(text).not.toContain('STORY_DATING_LORE');
+  }
+
+  // 4) 切回日常陪伴
+  const dailyRound = await captureRound({
+    adapter: 'layered-v1',
+    pack,
+    canon: spyCanon,
+    mood,
+    stats: statsWithDailyUnlocked,
+  });
+  expect(buildContextCalls).toBe(2);
+  for (const text of [dailyRound.dialoguePrompt, dailyRound.chatUser, dailyRound.jevText]) {
+    expect(text).toContain('DAILY_BASE_IDENTITY');
+    expect(text).toContain('DAILY_PUBLIC_STYLE');
+    expect(text).toContain('DAILY_GATED_STYLE');
+    expect(text).toContain('DAILY_PUBLIC_GAME_WORLD');
+    expect(text).toContain('DAILY_GATED_GAME_WORLD');
+    expect(text).not.toContain('STORY_MEET_REL');
+    expect(text).not.toContain('STORY_DATING_REL');
+    expect(text).not.toContain('STORY_MEET_ADDRESS');
+    expect(text).not.toContain('STORY_DATING_ADDRESS');
+  }
+  expect(dailyRound.chatJson.relationship).toBe('DAILY_REL_INSTRUCTION');
+  expect(dailyRound.chatJson.sceneRule).toBe('DAILY_SCENE_INSTRUCTION');
+  expect(dailyRound.chatSystem).toContain('DAILY_INTERACTION_INSTRUCTION');
+  expect(dailyRound.jevContext.relationship).toBe('DAILY_REL_INSTRUCTION');
+  expect(dailyRound.jevContext.sceneRule).toBe('DAILY_SCENE_INSTRUCTION');
+  expect(dailyRound.jevRules).toContain('DAILY_INTERACTION_INSTRUCTION');
+  // 正文 Mood.instruction 保持原样含 interactionInstruction
+  expect(mood.instruction()).toContain('DAILY_INTERACTION_INSTRUCTION');
+});
+
+test('storyContext policy excludes Relationship.interactionInstruction from both chat system and JEV state.rules', async () => {
+  const pack = makeLayeredPack({ identitySummary: 'DAILY_BASE_IDENTITY' });
+  const canon = createCanon({ pack, hash: () => 'rev-story-policy' });
+  const mood = createMood({ pack, canon, boundaries });
+
+  const round = await captureRound({
+    adapter: 'layered-v1',
+    pack,
+    canon,
+    mood,
+    stats: { careEnabled: false },
+    config: {
+      storyContext: { character: '节点角色', player: '节点玩家', base: '节点基础', relationship: '节点关系' },
+      memoryPolicy: 'isolated',
+    },
+    routePrompt: 'CUSTOM_ROUTE_PROMPT',
+    spreadAndCopy: true,
+  });
+
+  expect({
+    chatLeaksInteraction: round.chatSystem.includes('DAILY_INTERACTION_INSTRUCTION'),
+    jevLeaksInteraction: round.jevRules.includes('DAILY_INTERACTION_INSTRUCTION'),
+  }).toEqual({
+    chatLeaksInteraction: false,
+    jevLeaksInteraction: false,
+  });
+  expect(round.chatSystem).toContain('优先级：程序确认状态');
+  expect(round.chatSystem).toContain('DAILY_PLANNING_POLICY');
+  expect(round.chatSystem).toContain('CUSTOM_ROUTE_PROMPT');
+  expect(round.jevRules).toContain('优先级：程序确认状态');
+  expect(round.jevRules).toContain('DAILY_JEV_POLICY');
+  expect(round.jevRules).toContain('CUSTOM_ROUTE_PROMPT');
+});
+
+test('storyContext handles missing relationship/voice, overlong base budget, isolated daily fallback, legacy moodBody, and bunji playerRelationship', async () => {
+  const layeredPack = makeLayeredPack({
+    identitySummary: 'DAILY_BASE_MARK',
+    styleRules: [{ id: 'pub', text: 'DAILY_STYLE_MARK' }],
+  });
+  const layeredCanon = createCanon({ pack: layeredPack, hash: () => 'rev-edge' });
+  let layeredBuildCalls = 0;
+  const spyLayeredCanon = {
+    ...layeredCanon,
+    buildContext(input: Record<string, unknown>, limit: number) {
+      layeredBuildCalls++;
+      return layeredCanon.buildContext(input, limit);
+    },
+  };
+  const layeredMood = createMood({ pack: layeredPack, canon: spyLayeredCanon, boundaries });
+
+  // 无 relationship、无 voice、空 storyContext 都不触发日常分支
+  const emptyStoryCtx = layeredMood.context({
+    text: '你好',
+    stats: { story: { unlockedGroups: ['Message_2'] }, careEnabled: false },
+    config: { scene: 'home', storyContext: {} },
+  });
+  expect(emptyStoryCtx.relationship).toBe('');
+  expect(emptyStoryCtx.sceneRule).toBe('');
+  expect(emptyStoryCtx.canon).toBe('');
+  const emptyChat = moodBody(
+    { provider: 'chat', model: 'test-model' },
+    { ...copy(emptyStoryCtx) },
+    undefined,
+    layeredMood,
+    undefined,
+    defaultState,
+    defaultNames,
+  );
+  const emptyJev = moodBody(
+    { provider: 'jev', model: 'test-model' },
+    { ...copy(emptyStoryCtx) },
+    undefined,
+    layeredMood,
+    undefined,
+    defaultState,
+    defaultNames,
+  );
+  expect(String(emptyChat.messages![0].content)).not.toContain('DAILY_INTERACTION_INSTRUCTION');
+  expect(String(emptyJev.state!.rules)).not.toContain('DAILY_INTERACTION_INSTRUCTION');
+  expect(String(emptyChat.messages![1].content)).not.toContain('DAILY_BASE_MARK');
+  expect(JSON.stringify(emptyJev.state!.context)).not.toContain('DAILY_BASE_MARK');
+  expect(layeredBuildCalls).toBe(0);
+
+  // 长 base + 数组按条跳过超长项保短项
+  const longBaseCtx = layeredMood.context({
+    text: '你好',
+    stats: { careEnabled: false },
+    config: {
+      storyContext: {
+        address: 'SHORT_ADDR',
+        attitude: 'SHORT_ATT',
+        speech: 'SHORT_SPEECH',
+        goal: 'SHORT_GOAL',
+        character: 'SHORT_CHAR',
+        player: 'SHORT_PLAYER',
+        base: 'LONG_STORY_BASE_' + 'b'.repeat(1500),
+        voice: {
+          personality: 'SHORT_VOICE_PERS',
+          habits: 'SHORT_VOICE_HABIT',
+          rhythm: 'SHORT_VOICE_RHYTHM',
+          examples: [{ cue: 'OMIT_CUE', line: 'OMIT_LINE' }],
+        },
+        experiences: ['LONG_EXP_' + 'e'.repeat(1500), 'SHORT_EXP_AFTER_LONG'],
+        lore: ['LONG_LORE_' + 'l'.repeat(1500), 'SHORT_LORE_AFTER_LONG'],
+      },
+    },
+  });
+  expect(layeredBuildCalls).toBe(0);
+  expect(longBaseCtx.canon.length).toBeLessThanOrEqual(1500);
+  expect(longBaseCtx.canon).not.toContain('LONG_STORY_BASE_');
+  expect(longBaseCtx.canon).not.toContain('LONG_EXP_');
+  expect(longBaseCtx.canon).not.toContain('LONG_LORE_');
+  expect(longBaseCtx.canon).not.toContain('OMIT_CUE');
+  expect(longBaseCtx.canon).toContain('SHORT_ADDR');
+  expect(longBaseCtx.canon).toContain('SHORT_ATT');
+  expect(longBaseCtx.canon).toContain('SHORT_SPEECH');
+  expect(longBaseCtx.canon).toContain('SHORT_GOAL');
+  expect(longBaseCtx.canon).toContain('SHORT_CHAR');
+  expect(longBaseCtx.canon).toContain('SHORT_PLAYER');
+  expect(longBaseCtx.canon).toContain('SHORT_VOICE_PERS');
+  expect(longBaseCtx.canon).toContain('SHORT_VOICE_HABIT');
+  expect(longBaseCtx.canon).toContain('SHORT_VOICE_RHYTHM');
+  expect(longBaseCtx.canon).toContain('SHORT_EXP_AFTER_LONG');
+  expect(longBaseCtx.canon).toContain('SHORT_LORE_AFTER_LONG');
+
+  // 无 storyContext 且仅 memoryPolicy: 'isolated'（含 stats.story）仍走 01 日常分支
+  const isolatedDailyCtx = layeredMood.context({
+    text: '你好',
+    stats: { story: { unlockedGroups: [] }, careEnabled: false },
+    config: { scene: 'home', memoryPolicy: 'isolated' },
+  });
+  expect(layeredBuildCalls).toBe(1);
+  expect(isolatedDailyCtx.canon).toContain('DAILY_BASE_MARK');
+  expect(isolatedDailyCtx.canon).toContain('DAILY_STYLE_MARK');
+  expect(isolatedDailyCtx.relationship).toBe('DAILY_REL_INSTRUCTION');
+  expect(isolatedDailyCtx.sceneRule).toBe('DAILY_SCENE_INSTRUCTION');
+
+  // 无内部字段的旧 moodBody 调用保持可用
+  const legacyChat = moodBody(
+    { provider: 'chat', model: 'test-model' },
+    { text: '你好', canon: 'LEGACY_CALL' },
+    undefined,
+    layeredMood,
+    undefined,
+    defaultState,
+    defaultNames,
+  );
+  expect(String(legacyChat.messages![0].content)).toContain('DAILY_INTERACTION_INSTRUCTION');
+  expect(String(legacyChat.messages![1].content)).toContain('LEGACY_CALL');
+
+  // bunji-v1 日常三种关系指令及 playerRelationship 独立标记在剧情屏蔽、回日常恢复
+  const bunjiPack = makeBunjiPack({
+    playerRelationship: { instruction: 'BUNJI_DAILY_PLAYER_REL_MARK', sourceIds: [] },
+  });
+  const bunjiCanon = createCanon({ pack: bunjiPack, hash: () => 'rev-bunji-story' });
+  const bunjiMood = createMood({ pack: bunjiPack, canon: bunjiCanon, boundaries });
+
+  const bunjiStoryRound = await captureRound({
+    adapter: 'bunji-v1',
+    pack: bunjiPack,
+    canon: bunjiCanon,
+    mood: bunjiMood,
+    stats: { careEnabled: false },
+    config: {
+      storyContext: { character: '节点角色', player: '节点玩家', base: '节点基础', relationship: '节点关系' },
+      memoryPolicy: 'isolated',
+    },
+    spreadAndCopy: true,
+  });
+  for (const text of [
+    bunjiStoryRound.dialoguePrompt,
+    bunjiStoryRound.chatSystem,
+    bunjiStoryRound.chatUser,
+    bunjiStoryRound.jevRules,
+    bunjiStoryRound.jevText,
+  ]) {
+    expect(text).not.toContain('BUNJI_DAILY_REL_INSTRUCTION');
+    expect(text).not.toContain('BUNJI_DAILY_SCENE_INSTRUCTION');
+    expect(text).not.toContain('BUNJI_DAILY_INTERACTION_INSTRUCTION');
+    expect(text).not.toContain('BUNJI_DAILY_PLAYER_REL_MARK');
+  }
+
+  const bunjiDailyRound = await captureRound({
+    adapter: 'bunji-v1',
+    pack: bunjiPack,
+    canon: bunjiCanon,
+    mood: bunjiMood,
+    stats: { careEnabled: false },
+  });
+  for (const text of [bunjiDailyRound.dialoguePrompt, bunjiDailyRound.chatUser, bunjiDailyRound.jevText]) {
+    expect(text).toContain('BUNJI_DAILY_PLAYER_REL_MARK');
+  }
+  expect(bunjiDailyRound.chatJson.relationship).toBe('BUNJI_DAILY_REL_INSTRUCTION');
+  expect(bunjiDailyRound.chatJson.sceneRule).toBe('BUNJI_DAILY_SCENE_INSTRUCTION');
+  expect(bunjiDailyRound.chatSystem).toContain('BUNJI_DAILY_INTERACTION_INSTRUCTION');
+  expect(bunjiDailyRound.jevContext.relationship).toBe('BUNJI_DAILY_REL_INSTRUCTION');
+  expect(bunjiDailyRound.jevContext.sceneRule).toBe('BUNJI_DAILY_SCENE_INSTRUCTION');
+  expect(bunjiDailyRound.jevRules).toContain('BUNJI_DAILY_INTERACTION_INSTRUCTION');
 });
