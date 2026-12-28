@@ -180,6 +180,7 @@ export function summary(state: {
   issueCount?: number;
   issueReasons?: string[];
   issueBatch?: { count: number; reasons: string[]; snapshotHash: string } | null;
+  memoryContextAllowed?: boolean;
   memoryPaused: boolean;
   busy: string[];
   qqEnabled: boolean;
@@ -206,6 +207,7 @@ export function summary(state: {
     ...(state.issueCount !== undefined ? { issueCount: state.issueCount } : {}),
     ...(state.issueReasons !== undefined ? { issueReasons: state.issueReasons } : {}),
     ...(state.issueBatch !== undefined ? { issueBatch: state.issueBatch } : {}),
+    ...(state.memoryContextAllowed !== undefined ? { memoryContextAllowed: state.memoryContextAllowed } : {}),
     memoryPaused: state.memoryPaused,
     busy: state.busy,
     qqEnabled: state.qqEnabled,

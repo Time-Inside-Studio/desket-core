@@ -358,3 +358,62 @@ test('MEM-05: clearSession removes session pendingRefs and memory:discard-issues
   clearSession(data as any, 'B', ['r2'], false, ports.memory);
   expect((data as any).pendingRefs).toEqual([]);
 });
+
+test('MEM-06: allowContext requires online consent, binds to target, clears only context on disable, and never revives on switching back', async () => {
+  const { context, ports, data } = fixture();
+  (data as any).onlineChat = true;
+  (data.routes.memory as any).model = 'm1';
+  const target1 = 'target-1';
+  const target2 = 'target-2';
+  (ports as any).consentTarget = target1;
+
+  // Cannot enable allowContext before allowOnline.
+  await expect(memoryCommand(context, 'memory:settings', { allowContext: true }, ports)).rejects.toThrow(/在线整理/);
+
+  await memoryCommand(context, 'memory:settings', { allowOnline: true }, ports);
+  expect((data as any).memoryConsent).toBe(target1);
+  expect((data as any).memoryContextConsent).toBeUndefined();
+
+  await memoryCommand(context, 'memory:settings', { allowContext: true }, ports);
+  expect((data as any).memoryContextConsent).toBe(target1);
+
+  const originA: MemoryOrigin = { sessionId: 'A', timelineId: 't1', timelineOrder: 1, startedAt: 10 };
+  data.pending = [
+    { id: 'u1', text: '好啊', time: 10, origin: originA, contextConsent: target1, contextRefs: [{ id: 'a1', time: 9, sequence: 1 }] } as any,
+  ];
+  (data as any).pendingRefs = [
+    { id: 'u2', time: 11, origin: originA, consent: target1, contextConsent: target1, contextRefs: [{ id: 'a1', time: 9, sequence: 1 }] },
+  ];
+
+  // Disabling allowContext clears ONLY context qualifications, preserving player queue & 05 pendingRefs.
+  await memoryCommand(context, 'memory:settings', { allowContext: false }, ports);
+  expect((data as any).memoryContextConsent).toBeUndefined();
+  expect((data as any).memoryConsent).toBe(target1);
+  expect(data.pending).toHaveLength(1);
+  expect((data.pending[0] as any).contextRefs).toBeUndefined();
+  expect((data.pending[0] as any).contextConsent).toBeUndefined();
+  expect((data as any).pendingRefs).toHaveLength(1);
+  expect((data as any).pendingRefs[0].contextRefs).toBeUndefined();
+  expect((data as any).pendingRefs[0].contextConsent).toBeUndefined();
+
+  // Re-enable, switch target, then switch back -> context consent and refs MUST NOT revive.
+  await memoryCommand(context, 'memory:settings', { allowContext: true }, ports);
+  (data.pending[0] as any).contextConsent = target1;
+  (data.pending[0] as any).contextRefs = [{ id: 'a1', time: 9, sequence: 1 }];
+  (ports as any).consentTarget = target2;
+  await memoryCommand(context, 'memory:settings', { allowOnline: true }, ports);
+  expect((data as any).memoryContextConsent).toBeUndefined();
+  expect((data.pending[0] as any).contextRefs).toBeUndefined();
+  (ports as any).consentTarget = target1;
+  await memoryCommand(context, 'memory:settings', { allowOnline: true }, ports);
+  expect((data as any).memoryContextConsent).toBeUndefined();
+  expect((data.pending[0] as any).contextRefs).toBeUndefined();
+
+  // Disabling allowOnline clears both consents and player queue.
+  await memoryCommand(context, 'memory:settings', { allowContext: true }, ports);
+  await memoryCommand(context, 'memory:settings', { allowOnline: false }, ports);
+  expect((data as any).memoryConsent).toBeUndefined();
+  expect((data as any).memoryContextConsent).toBeUndefined();
+  expect(data.pending).toEqual([]);
+  expect((data as any).pendingRefs).toEqual([]);
+});

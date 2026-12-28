@@ -37,3 +37,17 @@ test('MEM-04: review entries are excluded from visible recall and cannot hide su
   const confirmed = { ...pending, review: false };
   expect(visible([old, confirmed]).map(row => row.id)).toEqual(['rev']);
 });
+
+test('MEM-06: paired-source agreement recalls normally without depending on contextRefs or turning into past event', () => {
+  const agreement = {
+    id: 'agr1',
+    text: '约定下周六一起去看海',
+    kind: 'relationship',
+    sources: ['u1', 'a1'],
+    topics: ['看海'],
+    importance: 60,
+    updated: 100,
+  };
+  expect(visible([agreement]).map(row => row.id)).toEqual(['agr1']);
+  expect(rank(visible([agreement]), '看海', null, tokenize).map(row => row.m.id)).toEqual(['agr1']);
+});

@@ -600,3 +600,97 @@ test('MEM-05: forget and portable restore remove matching pendingRefs without to
   restore('memories', { rows: [], deletedIds: [mB.id] }, s2, ports.hash);
   expect(s2.pendingRefs.map((r: any) => r.origin.sessionId)).toEqual(['A']);
 });
+
+test('MEM-06: putMemory merges paired sources atomically up to 12 and never inserts oversized new candidates', () => {
+  const origin = { sessionId: 'A', timelineId: 't1', timelineOrder: 1, startedAt: 1 };
+  const s1 = data();
+  const initial = Array.from({ length: 11 }, (_, i) => 'src_' + i);
+  const existing = putMemory(s1, { text: '约定一起看海', kind: 'relationship', origin, sources: initial }, ports, 10)!;
+  expect(existing.sources).toHaveLength(11);
+
+  // Adding a 2-source pair would exceed 12 -> keep original 11 intact (no half-pair truncation).
+  const mergedSkip = putMemory(
+    s1,
+    { text: '约定一起看海', kind: 'relationship', origin, sources: ['u_pair_1', 'a_pair_1'], atomicSources: true } as any,
+    ports,
+    20,
+  );
+  expect(mergedSkip).toBe(existing);
+  expect(existing.sources).toEqual(initial);
+
+  // Existing with 10 sources + 2-source pair -> fits exactly 12 atomically.
+  const s2 = data();
+  const ten = Array.from({ length: 10 }, (_, i) => 'src_' + i);
+  const existing10 = putMemory(s2, { text: '约定一起看海', kind: 'relationship', origin, sources: ten }, ports, 10)!;
+  putMemory(
+    s2,
+    { text: '约定一起看海', kind: 'relationship', origin, sources: ['u_pair_2', 'a_pair_2'], atomicSources: true } as any,
+    ports,
+    20,
+  );
+  expect(existing10.sources).toEqual([...ten, 'u_pair_2', 'a_pair_2']);
+
+  // Brand-new candidate with >12 atomic sources -> not auto-inserted.
+  const s3 = data();
+  const tooMany = Array.from({ length: 13 }, (_, i) => 'e_' + i);
+  const skipped = putMemory(
+    s3,
+    { text: '超大证据约定', kind: 'relationship', origin, sources: tooMany, atomicSources: true } as any,
+    ports,
+    30,
+  );
+  expect(skipped).toBeNull();
+  expect(s3.memories).toHaveLength(0);
+});
+
+test('MEM-06: recordChatWithOverflow and backfillPendingRefs preserve contextRefs only while context consent matches target', () => {
+  const origin = { sessionId: 'A', timelineId: 't1', timelineOrder: 1, startedAt: 1 };
+  const s = data() as any;
+  s.memoryConsent = 't1';
+  s.memoryContextConsent = 't1';
+  const row = {
+    id: 'u1',
+    text: '好啊，我答应你',
+    time: 20,
+    origin,
+    contextConsent: 't1',
+    contextRefs: [{ id: 'a1', time: 10, sequence: 1 }],
+  };
+  recordChatWithOverflow(s, row, [], true, () => 20, [row], { consentTarget: 't1', contextTarget: 't1', canStoreRef: () => true } as any);
+  expect(s.pending[0].contextRefs).toEqual([{ id: 'a1', time: 10, sequence: 1 }]);
+  expect(s.pending[0].contextConsent).toBe('t1');
+
+  // Row with mismatched consent does NOT attach contextRefs.
+  const oldRow = {
+    id: 'u2',
+    text: '行',
+    time: 21,
+    origin,
+    contextConsent: 'old-target',
+    contextRefs: [{ id: 'a0', time: 5, sequence: 1 }],
+  };
+  recordChatWithOverflow(s, oldRow, [], true, () => 21, [oldRow], { consentTarget: 't1', contextTarget: 't1', canStoreRef: () => true } as any);
+  expect(s.pending[1].contextRefs).toBeUndefined();
+  expect(s.pending[1].contextConsent).toBeUndefined();
+
+  // Backfill keeps valid contextRefs only if contextConsent still active; strips otherwise.
+  s.pending = [];
+  s.pendingRefs = [
+    { id: 'u3', time: 30, origin, consent: 't1', contextConsent: 't1', contextRefs: [{ id: 'a3', time: 25, sequence: 1 }] },
+    { id: 'u4', time: 31, origin, consent: 't1', contextConsent: 'revoked', contextRefs: [{ id: 'a4', time: 26, sequence: 1 }] },
+  ];
+  backfillPendingRefs(s, {
+    consentTarget: 't1',
+    readSources: () => ({
+      sessions: { A: { id: 'A', timelineId: 't1', timelineOrder: 1, createdAt: 1, memoryPolicy: 'timeline' } },
+      rowsBySession: {
+        A: [
+          { id: 'u3', role: 'user', message: { id: 'u3', role: 'user', text: '好啊', time: 30 }, contextText: '好啊' },
+          { id: 'u4', role: 'user', message: { id: 'u4', role: 'user', text: '嗯嗯', time: 31 }, contextText: '嗯嗯' },
+        ],
+      },
+    }),
+  });
+  expect(s.pending.find((r: any) => r.id === 'u3').contextRefs).toEqual([{ id: 'a3', time: 25, sequence: 1 }]);
+  expect(s.pending.find((r: any) => r.id === 'u4').contextRefs).toBeUndefined();
+});

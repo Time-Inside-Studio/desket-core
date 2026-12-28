@@ -46,7 +46,7 @@ export function defaults() {
 
 type CompanionData = ReturnType<typeof defaults>;
 export function validate(
-  data: CompanionData,
+  data: CompanionData & { memoryContextConsent?: string },
   ports: { assert(schema: string, value: unknown, message: string): void; byteLength(text: string): number },
 ) {
   if (data?.image !== undefined) ports.assert('image', data.image, '生图设置格式无效');
@@ -61,6 +61,9 @@ export function validate(
   Limits.planningLimit(data.routes.presentation.maxOutputTokens);
   Limits.planningTimeout(data.routes.presentation.timeoutMs);
   for (const row of data.pending) ports.assert('pending', row, '记忆设置格式无效');
+  if (data.memoryContextConsent !== undefined && (typeof data.memoryContextConsent !== 'string' || data.memoryContextConsent.length > 128)) {
+    throw new Error('记忆上下文授权格式无效');
+  }
   if (data.pendingRefs !== undefined) {
     if (!Array.isArray(data.pendingRefs) || data.pendingRefs.length > MAX_PENDING_REFS) {
       throw new Error('记忆引用格式无效');
@@ -151,12 +154,20 @@ export type Memory = {
   updated: number;
   mentions: number;
 };
+export type MemoryContextRef = {
+  id: string;
+  time: number;
+  sequence: number;
+  turnId?: string;
+};
 export type PendingRef = {
   origin: MemoryOrigin;
   id: string;
   time: number;
   consent?: string;
   issue?: MemoryIssueCode;
+  contextRefs?: MemoryContextRef[];
+  contextConsent?: string;
 };
 export type MemoryData = {
   memories: Memory[];
@@ -168,6 +179,7 @@ export type MemoryData = {
   useMemories?: boolean;
   memoryNotices?: boolean;
   memoryConsent?: string;
+  memoryContextConsent?: string;
   events: { enabled: boolean; memoryId?: string }[];
 };
 export type MemoryInput = {
@@ -181,6 +193,7 @@ export type MemoryInput = {
   topics?: unknown;
   importance?: unknown;
   sources?: unknown[];
+  atomicSources?: boolean;
   pinned?: boolean;
 };
 export type MemoryPorts = { hash(value: string): string; randomId(): string; byteLength(value: string): number };
@@ -212,6 +225,15 @@ export function classify(memory: Memory, hint?: string, since = memory.created) 
   else delete memory.expiresAt;
 }
 
+function mergeSources(existing: string[], incoming: string[], atomic: boolean, max = 12): string[] {
+  if (!atomic) return [...new Set([...existing, ...incoming])].slice(-max);
+  const existingSet = new Set(existing);
+  const additions = [...new Set(incoming)].filter((source) => !existingSet.has(source));
+  if (existing.length + additions.length <= max) return [...existing, ...additions];
+  // Never truncate a paired evidence group into a half-pair.
+  return existing.slice();
+}
+
 export function putMemory(data: MemoryData, input: MemoryInput, ports: MemoryPorts, now: number): Memory | null {
   const text = String(input.text || '').trim();
   if (!text || text.length > 600) throw new Error('记忆须为 1–600 字');
@@ -222,7 +244,8 @@ export function putMemory(data: MemoryData, input: MemoryInput, ports: MemoryPor
   const effectiveExplicit = input.explicit === true && !isReview;
   const inputSourceTime =
     typeof input.sourceTime === 'number' && Number.isFinite(input.sourceTime) ? input.sourceTime : undefined;
-  const incomingSources = (input.sources || []).filter((source): source is string => typeof source === 'string');
+  const incomingSources = (input.sources || []).filter((source): source is string => typeof source === 'string' && source.length > 0);
+  const atomicSources = input.atomicSources === true;
   // Legacy broad marks still protect old profiles. A deliberate user entry can override them.
   const blocked = [fingerprint, mark, ...describe(text).keys.map(key => ports.hash('fact:' + key))];
   if (!effectiveExplicit && blocked.some(key => data.forgotten.includes(key))) return null;
@@ -242,7 +265,7 @@ export function putMemory(data: MemoryData, input: MemoryInput, ports: MemoryPor
     if (existingConfirmed) return null;
     if (existingReview) {
       existingReview.updated = now;
-      existingReview.sources = [...new Set([...existingReview.sources, ...incomingSources])].slice(-12);
+      existingReview.sources = mergeSources(existingReview.sources, incomingSources, atomicSources);
       return existingReview;
     }
   } else if (existingConfirmed) {
@@ -257,7 +280,7 @@ export function putMemory(data: MemoryData, input: MemoryInput, ports: MemoryPor
       existingConfirmed.sourceTime = inputSourceTime;
     }
     existingConfirmed.pinned ||= input.pinned === true;
-    existingConfirmed.sources = [...new Set([...existingConfirmed.sources, ...incomingSources])].slice(-12);
+    existingConfirmed.sources = mergeSources(existingConfirmed.sources, incomingSources, atomicSources);
     return existingConfirmed;
   } else if (existingReview) {
     if (effectiveExplicit) {
@@ -271,9 +294,12 @@ export function putMemory(data: MemoryData, input: MemoryInput, ports: MemoryPor
       classify(existingReview, existingReview.kind, now);
     }
     existingReview.updated = now;
-    existingReview.sources = [...new Set([...existingReview.sources, ...incomingSources])].slice(-12);
+    existingReview.sources = mergeSources(existingReview.sources, incomingSources, atomicSources);
     return existingReview;
   }
+
+  const initialSources = [...new Set(incomingSources)];
+  if (atomicSources && initialSources.length > 12) return null;
 
   const memory: Memory = {
     id: ports.randomId(),
@@ -291,7 +317,7 @@ export function putMemory(data: MemoryData, input: MemoryInput, ports: MemoryPor
           .map((topic) => topic.slice(0, 40))
       : [],
     importance: Math.max(0, Math.min(100, Number(input.importance) || 50)),
-    sources: incomingSources.slice(0, 12),
+    sources: initialSources.slice(0, 12),
     pinned: !isReview && input.pinned === true,
     created: now,
     updated: now,

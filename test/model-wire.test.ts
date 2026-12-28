@@ -3,7 +3,7 @@ import { modelProviders, outputMode } from '../src/model-providers';
 import { encodeModelRequest, decodeModelResponse, ModelStream, modelCodec, validateModelSampling } from '../src/model-wire';
 import { structuredDialogue } from '../src/structured-dialogue';
 import { DialoguePrefix } from '../src/dialogue-stream';
-import { memoryEnvelope, memoryCandidates, evaluateMemoryExtraction } from '../src/model-routes';
+import { memoryBody, memoryEnvelope, memoryCandidates, evaluateMemoryExtraction } from '../src/model-routes';
 
 const moods = [{id:'neutral'}];
 const messages = [{role:'system',content:'rules'},{role:'user',content:'test'}];
@@ -382,4 +382,238 @@ test('MEM-04: evidence integrity catches truncated negation, polarity conflict, 
   expect(selfConflict.kind).toBe('invalid-all');
   expect(selfConflict.failedSources).toEqual([{ sourceId: 's1', reason: 'conflict' }]);
   expect(selfConflict.candidates).toEqual([]);
+});
+
+test('MEM-06: memoryBody adds optional deduplicated assistant context within 2000-char group budget without metadata', () => {
+  const rows = [
+    { id: 'u1', text: '好啊，我答应你', time: 2000, origin: { sessionId: 'S1', timelineId: 'T1', timelineOrder: 1, startedAt: 1 } },
+    { id: 'u2', text: '几点出发？', time: 2100, origin: { sessionId: 'S1', timelineId: 'T1', timelineOrder: 1, startedAt: 1 } },
+  ];
+  const plain = memoryBody({ model: 'm', prompt: '' }, rows, '2026-12-28');
+  const plainPayload = JSON.parse(plain.messages[1].content);
+  expect(plainPayload.context).toBeUndefined();
+  expect(plainPayload.messages).toEqual([
+    { id: 'u1', text: '好啊，我答应你', time: 2000 },
+    { id: 'u2', text: '几点出发？', time: 2100 },
+  ]);
+
+  const ctx = [
+    { id: 'a1', role: 'assistant' as const, order: 1, forMessageIds: ['u1', 'u2'], text: '下周六一起去看海吧', time: 1000 },
+    { id: 'a2', role: 'assistant' as const, order: 2, forMessageIds: ['u1', 'u2'], text: '记得带外套', time: 1001 },
+  ];
+  const withCtx = (memoryBody as any)({ model: 'm', prompt: '' }, rows, '2026-12-28', ctx);
+  const payload = JSON.parse(withCtx.messages[1].content);
+  expect(payload.messages).toEqual([
+    { id: 'u1', text: '好啊，我答应你', time: 2000 },
+    { id: 'u2', text: '几点出发？', time: 2100 },
+  ]);
+  expect(payload.context).toEqual(ctx);
+  expect(withCtx.max_tokens).toBe(2400);
+  expect(withCtx.messages[1].content).not.toMatch(/sessionId|timelineId|S1|T1/);
+
+  // Budget <= 2000 chars drops entire group rather than truncating half a sentence.
+  const hugeCtx = [
+    { id: 'a1', role: 'assistant' as const, order: 1, forMessageIds: ['u1'], text: '海'.repeat(1200), time: 1000 },
+    { id: 'a2', role: 'assistant' as const, order: 2, forMessageIds: ['u1'], text: '风'.repeat(900), time: 1001 },
+  ];
+  const dropped = (memoryBody as any)({ model: 'm', prompt: '' }, rows, '2026-12-28', hugeCtx);
+  const droppedPayload = JSON.parse(dropped.messages[1].content);
+  expect(droppedPayload.context).toBeUndefined();
+});
+
+test('MEM-06: evaluateMemoryExtraction validates contextRefs, blocks assistant as primary source, guards preferences/questions/happened claims and relative dates', () => {
+  const memoryValid = (schema: string, value: any) =>
+    schema === 'memoryEnvelope'
+      ? value && typeof value === 'object' && Array.isArray(value.memories) && value.memories.length <= 12
+      : schema === 'memoryCandidate'
+        ? value && typeof value === 'object' && typeof value.text === 'string' && value.text.length <= 600 && typeof value.quote === 'string'
+        : false;
+
+  // Mon 2026-12-28 12:00 Asia/Shanghai
+  const chatTime = Date.parse('2026-12-28T12:00:00+08:00');
+  const proposalTime = chatTime - 5000;
+  const rows = [
+    { id: 'u1', text: '好啊，我答应你', time: chatTime },
+    { id: 'u2', text: '为什么这么觉得？', time: chatTime + 1000 },
+    { id: 'u3', text: '哈哈', time: chatTime + 2000 },
+    { id: 'u4', text: '有这回事？', time: chatTime + 3000 },
+    { id: 'u5', text: '当然记得，那天风筝还挂在树上了', time: chatTime + 4000 },
+  ];
+  const contextMap = {
+    a_sea: { id: 'a_sea', text: '下周六一起去看海吧', time: proposalTime, forMessageIds: ['u1'] },
+    a_cake: { id: 'a_cake', text: '你最爱吃蛋糕了对吧', time: proposalTime, forMessageIds: ['u2', 'u3'] },
+    a_kite: { id: 'a_kite', text: '你还记得小时候放风筝吗', time: proposalTime, forMessageIds: ['u4', 'u5'] },
+    a_other: { id: 'a_other', text: '另一组无关提议', time: proposalTime, forMessageIds: ['u_other'] },
+    a_future: { id: 'a_future', text: '未来的回复', time: chatTime + 99999, forMessageIds: ['u1'] },
+  };
+
+  // 1. Assistant ID cannot be used as primary sourceId.
+  const asPrimary = (evaluateMemoryExtraction as any)(
+    { memories: [{ sourceId: 'a_sea', text: '约定看海', quote: '一起去看海' }] },
+    rows,
+    memoryValid,
+    contextMap,
+  );
+  expect(asPrimary.kind).toBe('unattributable');
+  expect(asPrimary.unattributable).toBe(true);
+
+  // 2. Unlinked, future, forged, or short contextRefs quote rejected.
+  for (const badRef of [
+    [{ id: 'a_other', quote: '另一组无关提议' }],
+    [{ id: 'a_future', quote: '未来的回复' }],
+    [{ id: 'a_missing', quote: '不存在的回复' }],
+    [{ id: 'a_sea', quote: '看' }],
+    [{ id: 'a_sea', quote: '伪造不在原文的引文' }],
+  ]) {
+    const out = (evaluateMemoryExtraction as any)(
+      {
+        memories: [
+          { sourceId: 'u1', text: '约定下周六一起去看海', kind: 'relationship', quote: '好啊，我答应你', contextRefs: badRef },
+        ],
+      },
+      rows,
+      memoryValid,
+      contextMap,
+    );
+    expect(out.kind).toBe('invalid-all');
+    expect(out.candidates).toEqual([]);
+  }
+
+  // 3. Agreement with valid player + assistant evidence succeeds; single char "好" rejected.
+  const goodSea = (evaluateMemoryExtraction as any)(
+    {
+      memories: [
+        {
+          sourceId: 'u1',
+          text: '约定下周六一起去看海',
+          kind: 'relationship',
+          quote: '好啊，我答应你',
+          contextRefs: [{ id: 'a_sea', quote: '下周六一起去看海吧' }],
+        },
+      ],
+    },
+    rows,
+    memoryValid,
+    contextMap,
+  );
+  expect(goodSea.kind).toBe('complete');
+  expect(goodSea.candidates[0].contextRefs).toEqual([{ id: 'a_sea', quote: '下周六一起去看海吧' }]);
+
+  const shortAgree = (evaluateMemoryExtraction as any)(
+    {
+      memories: [
+        {
+          sourceId: 'u1',
+          text: '约定下周六一起去看海',
+          kind: 'relationship',
+          quote: '好',
+          contextRefs: [{ id: 'a_sea', quote: '下周六一起去看海吧' }],
+        },
+      ],
+    },
+    rows,
+    memoryValid,
+    contextMap,
+  );
+  expect(shortAgree.kind).toBe('invalid-all');
+
+  // 4. Cannot turn an unhappened proposal into a completed event.
+  const fakeHappened = (evaluateMemoryExtraction as any)(
+    {
+      memories: [
+        {
+          sourceId: 'u1',
+          text: '我们一起去过海边',
+          kind: 'experience',
+          quote: '好啊，我答应你',
+          contextRefs: [{ id: 'a_sea', quote: '下周六一起去看海吧' }],
+        },
+      ],
+    },
+    rows,
+    memoryValid,
+    contextMap,
+  );
+  expect(fakeHappened.kind).toBe('invalid-all');
+
+  // 5. Without context, "好啊，我答应你" cannot become a fabricated agreement.
+  const noCtxAgree = (evaluateMemoryExtraction as any)(
+    {
+      memories: [{ sourceId: 'u1', text: '约定下周六一起去看海', kind: 'relationship', quote: '好啊，我答应你' }],
+    },
+    rows,
+    memoryValid,
+  );
+  expect(noCtxAgree.kind).toBe('invalid-all');
+
+  // 6. Character assertion of preference + question or vague laughter -> rejected.
+  for (const [sid, quote] of [
+    ['u2', '为什么这么觉得？'],
+    ['u3', '哈哈'],
+  ]) {
+    const cake = (evaluateMemoryExtraction as any)(
+      {
+        memories: [
+          { sourceId: sid, text: '用户喜欢蛋糕', kind: 'preference', quote, contextRefs: [{ id: 'a_cake', quote: '你最爱吃蛋糕' }] },
+        ],
+      },
+      rows,
+      memoryValid,
+      contextMap,
+    );
+    expect(cake.kind).toBe('invalid-all');
+  }
+
+  // 7. Childhood kite: question rejected, explicit confirmation accepted.
+  const kiteQ = (evaluateMemoryExtraction as any)(
+    {
+      memories: [
+        { sourceId: 'u4', text: '小时候一起放风筝', kind: 'experience', quote: '有这回事？', contextRefs: [{ id: 'a_kite', quote: '小时候放风筝' }] },
+      ],
+    },
+    rows,
+    memoryValid,
+    contextMap,
+  );
+  expect(kiteQ.kind).toBe('invalid-all');
+
+  const kiteConfirm = (evaluateMemoryExtraction as any)(
+    {
+      memories: [
+        {
+          sourceId: 'u5',
+          text: '小时候一起放风筝，风筝还挂在树上了',
+          kind: 'experience',
+          quote: '当然记得，那天风筝还挂在树上了',
+          contextRefs: [{ id: 'a_kite', quote: '小时候放风筝' }],
+        },
+      ],
+    },
+    rows,
+    memoryValid,
+    contextMap,
+  );
+  expect(kiteConfirm.kind).toBe('complete');
+  expect(kiteConfirm.candidates[0].contextRefs).toEqual([{ id: 'a_kite', quote: '小时候放风筝' }]);
+
+  // 8. Relative date mismatch (2026-12-28 Mon -> next Saturday is 2027-01-09, not 2026-12-29) -> invalid-event.
+  const badDate = (evaluateMemoryExtraction as any)(
+    {
+      memories: [
+        {
+          sourceId: 'u1',
+          text: '约定下周六一起去看海',
+          kind: 'relationship',
+          quote: '好啊，我答应你',
+          contextRefs: [{ id: 'a_sea', quote: '下周六一起去看海吧' }],
+          event: { title: '看海', when: '2026-12-29T10:00' },
+        },
+      ],
+    },
+    rows,
+    memoryValid,
+    contextMap,
+  );
+  expect(badDate.kind).toBe('invalid-all');
+  expect(badDate.failedSources).toEqual([{ sourceId: 'u1', reason: 'invalid-event' }]);
 });

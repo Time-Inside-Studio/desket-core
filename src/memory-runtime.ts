@@ -5,6 +5,7 @@ import {
   MAX_PENDING_TEXT,
   putMemory,
   memoryIssueCodes,
+  type MemoryContextRef,
   type MemoryIssueCode,
   type MemoryOrigin,
   type MemoryData,
@@ -12,12 +13,20 @@ import {
   type MemoryPorts,
   type PendingRef,
 } from './companion-store';
-export type { PendingRef };
+export type { MemoryContextRef, PendingRef };
 import type { MemoryExtractionOutcome } from './model-routes';
 import { visible } from './memory-recall';
 import { copy } from './snapshot-value';
 
-type Pending = { origin?: MemoryOrigin; id: string; text: string; time: number; issue?: MemoryIssueCode };
+type Pending = {
+  origin?: MemoryOrigin;
+  id: string;
+  text: string;
+  time: number;
+  issue?: MemoryIssueCode;
+  contextRefs?: MemoryContextRef[];
+  contextConsent?: string;
+};
 type RuntimeData = Omit<MemoryData, 'pending'> & {
   pending: Pending[];
   automaticMemory: boolean;
@@ -140,11 +149,44 @@ export function onlineAllowed(data: MemoryData, target: string) {
   return !!target && data.memoryConsent === target;
 }
 
+export function contextAllowed(data: MemoryData, target: string) {
+  return onlineAllowed(data, target) && !!target && data.memoryContextConsent === target;
+}
+
+export function clearPendingContext(data: Pick<MemoryData, 'pending' | 'pendingRefs'>) {
+  for (const item of data.pending) {
+    const row = item as Pending;
+    delete row.contextRefs;
+    delete row.contextConsent;
+  }
+  if (Array.isArray(data.pendingRefs)) {
+    for (const ref of data.pendingRefs) {
+      delete ref.contextRefs;
+      delete ref.contextConsent;
+    }
+  }
+}
+
 export function settings(data: MemoryData & { automaticMemory: boolean; memoryPaused: boolean }, input: Record<string, unknown>, target = '') {
   if (input.allowOnline === true) {
     if (!target) throw Error('请先启用在线聊天和记忆整理模型');
+    if (data.memoryConsent !== target) {
+      delete data.memoryContextConsent;
+      clearPendingContext(data);
+    }
     data.memoryConsent = target;
-  } else if (input.allowOnline === false) delete data.memoryConsent;
+  } else if (input.allowOnline === false) {
+    delete data.memoryConsent;
+    delete data.memoryContextConsent;
+    clearPendingContext(data);
+  }
+  if (input.allowContext === true) {
+    if (!onlineAllowed(data, target)) throw Error('请先允许在线整理并选择记忆整理模型');
+    data.memoryContextConsent = target;
+  } else if (input.allowContext === false) {
+    delete data.memoryContextConsent;
+    clearPendingContext(data);
+  }
   if (typeof input.enabled === 'boolean') data.automaticMemory = input.enabled;
   if (typeof input.useMemories === 'boolean') data.useMemories = input.useMemories;
   if (typeof input.notices === 'boolean') data.memoryNotices = input.notices;
@@ -196,12 +238,19 @@ function pendingGroupKey(row: Pending): string {
   return `${row.origin!.sessionId}\0${row.origin!.timelineId}`;
 }
 
+function contextRefsSignature(refs?: MemoryContextRef[]): string {
+  if (!Array.isArray(refs) || !refs.length) return '';
+  return refs.map((ref) => `${ref.id}:${ref.time}:${ref.sequence}:${ref.turnId ?? ''}`).join('|');
+}
+
 function pendingSnapshotMatches(current: Pending, selected: Pending): boolean {
   return (
     current.id === selected.id &&
     current.time === selected.time &&
     current.text === selected.text &&
     current.issue === selected.issue &&
+    current.contextConsent === selected.contextConsent &&
+    contextRefsSignature(current.contextRefs) === contextRefsSignature(selected.contextRefs) &&
     current.origin?.sessionId === selected.origin?.sessionId &&
     current.origin?.timelineId === selected.origin?.timelineId &&
     current.origin?.timelineOrder === selected.origin?.timelineOrder &&
@@ -246,6 +295,8 @@ function refSnapshotMatches(current: PendingRef, selected: PendingRef): boolean 
     current.id === selected.id &&
     current.time === selected.time &&
     current.consent === selected.consent &&
+    current.contextConsent === selected.contextConsent &&
+    contextRefsSignature(current.contextRefs) === contextRefsSignature(selected.contextRefs) &&
     current.issue === selected.issue &&
     current.origin?.sessionId === selected.origin?.sessionId &&
     current.origin?.timelineId === selected.origin?.timelineId &&
@@ -334,8 +385,24 @@ function pendingSourceKey(row: { id: string; origin?: MemoryOrigin }): string {
 
 export type RecordChatOptions = {
   consentTarget?: string;
+  contextTarget?: string;
   canStoreRef?: (row: Pending) => boolean;
 };
+
+function attachableContext(data: MemoryData, row: Pending, contextTarget?: string): { contextRefs: MemoryContextRef[]; contextConsent: string } | null {
+  if (!contextTarget || !contextAllowed(data, contextTarget)) return null;
+  if (row.contextConsent !== contextTarget) return null;
+  if (!Array.isArray(row.contextRefs) || !row.contextRefs.length) return null;
+  return {
+    contextRefs: row.contextRefs.map((ref) => ({
+      id: ref.id,
+      time: ref.time,
+      sequence: ref.sequence,
+      ...(ref.turnId ? { turnId: ref.turnId } : {}),
+    })),
+    contextConsent: contextTarget,
+  };
+}
 
 export type RecordChatDetails = {
   addedPending: number;
@@ -405,16 +472,25 @@ export function recordChatWithOverflow(
   }
 
   for (const row of toPending) {
-    data.pending.push({ id: row.id, text: row.text, time: row.time, ...(row.origin ? { origin: row.origin } : {}) });
+    const ctx = attachableContext(data, row, options.contextTarget);
+    data.pending.push({
+      id: row.id,
+      text: row.text,
+      time: row.time,
+      ...(row.origin ? { origin: row.origin } : {}),
+      ...(ctx ?? {}),
+    });
   }
   if (toRef.length) {
     if (!data.pendingRefs) data.pendingRefs = [];
     for (const row of toRef) {
+      const ctx = attachableContext(data, row, options.contextTarget);
       data.pendingRefs.push({
         origin: row.origin!,
         id: row.id,
         time: row.time,
         ...(options.consentTarget ? { consent: options.consentTarget } : {}),
+        ...(ctx ?? {}),
       });
     }
   }
@@ -470,7 +546,7 @@ export function selectBackfillRefs(
 }
 
 export function applyBackfillLookup(
-  data: Pick<RuntimeData, 'pending' | 'pendingRefs' | 'memoryConsent'>,
+  data: Pick<RuntimeData, 'pending' | 'pendingRefs' | 'memoryConsent' | 'memoryContextConsent'>,
   candidates: PendingRef[],
   lookup: MemorySourceLookup,
   consentTarget: string,
@@ -554,11 +630,18 @@ export function applyBackfillLookup(
       flagged++;
       continue;
     }
+    const ctxAllowed =
+      !!ref.contextConsent &&
+      ref.contextConsent === consentTarget &&
+      contextAllowed(data as unknown as MemoryData, consentTarget) &&
+      Array.isArray(ref.contextRefs) &&
+      ref.contextRefs.length > 0;
     data.pending.push({
       id: ref.id,
       text: message.text as string,
       time: ref.time,
       origin: ref.origin,
+      ...(ctxAllowed ? { contextRefs: copy(ref.contextRefs!), contextConsent: ref.contextConsent } : {}),
     });
     existingKeys.add(key);
     removeKeys.add(key);
@@ -579,7 +662,7 @@ export function applyBackfillLookup(
 }
 
 export function backfillPendingRefs(
-  data: Pick<RuntimeData, 'pending' | 'pendingRefs' | 'memoryConsent'>,
+  data: Pick<RuntimeData, 'pending' | 'pendingRefs' | 'memoryConsent' | 'memoryContextConsent'>,
   options: {
     consentTarget: string;
     readSources: (refs: PendingRef[]) => MemorySourceLookup;
@@ -748,6 +831,7 @@ export function applyExtractionOutcome<Event extends { enabled: boolean; memoryI
     const supersedes = review && (baseReview || cannotProveNewer) ? undefined : previous?.id;
 
     const existingIds = new Set(data.memories.map((row) => row.id));
+    const ctxIds = Array.isArray(item.contextRefs) ? item.contextRefs.map((ref) => ref.id) : [];
     const memory = putMemory(
       data,
       {
@@ -756,7 +840,8 @@ export function applyExtractionOutcome<Event extends { enabled: boolean; memoryI
         importance: item.importance,
         kind: item.kind,
         origin: source.origin,
-        sources: [source.id],
+        sources: [source.id, ...ctxIds],
+        atomicSources: ctxIds.length > 0,
         pinned: explicit && !review,
         explicit: explicit && !review,
         supersedes,
@@ -768,7 +853,7 @@ export function applyExtractionOutcome<Event extends { enabled: boolean; memoryI
     );
     if (!memory) {
       if (review) skippedRiskOnFormal++;
-      else blockedCount++;
+      else if (ctxIds.length === 0) blockedCount++;
       continue;
     }
     if (memory.review) {
@@ -967,6 +1052,7 @@ type CommandContext<Signal, Key> = {
     extractOutcome?(config: RouteConfig, key: Key, rows: Pending[], signal: Signal): Promise<MemoryExtractionOutcome>;
   };
   cancel(role: string, reason?: string): void;
+  clearDeliveredProposal?(): void;
   change(callback: (data: CommandData) => void): void;
   view(): unknown;
   job<Result>(role: string, run: (signal: Signal) => Promise<Result>): Promise<Result>;
@@ -1044,7 +1130,11 @@ export async function memoryCommand<Signal, Key>(
   }
   if (command === 'memory:settings') {
     c.cancel('memory', 'mutation');
+    if (input.allowOnline === false || input.allowContext !== undefined) c.clearDeliveredProposal?.();
     c.change((data) => {
+      if (input.allowOnline === true && ports.consentTarget && data.memoryConsent !== ports.consentTarget) {
+        c.clearDeliveredProposal?.();
+      }
       settings(data, input, ports.consentTarget);
     });
   } else if (command === 'memory:remember') {
@@ -1145,7 +1235,17 @@ export async function memoryCommand<Signal, Key>(
     c.secrets.set('memory', prepared.key);
     try {
       c.change((data) => {
+        const previous = data.routes.memory;
+        const targetChanged =
+          previous.baseUrl !== prepared.config.baseUrl ||
+          previous.model !== prepared.config.model ||
+          previous.enabled !== prepared.config.enabled;
         data.routes.memory = prepared.config;
+        if (targetChanged) {
+          delete data.memoryContextConsent;
+          clearPendingContext(data);
+          c.clearDeliveredProposal?.();
+        }
       });
     } catch (error) {
       c.secrets.set('memory', oldKey);

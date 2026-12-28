@@ -650,7 +650,66 @@ function presentationBody(config: any, text: string, context: string, labels?: {
     ],
   };
 }
-function memoryBody(config: any, rows: any[], today: string) {
+export const MAX_MEMORY_CONTEXT_CHARS = 2000;
+
+export type MemoryContextItem = {
+  id: string;
+  role: 'assistant';
+  order: number;
+  forMessageIds: string[];
+  text: string;
+  time: number;
+};
+
+export type MemoryContextMapEntry = {
+  id: string;
+  text: string;
+  time: number;
+  forMessageIds: string[];
+};
+
+export type MemoryContextEvidence = {
+  id: string;
+  quote: string;
+};
+
+function selectBudgetedContext(items: MemoryContextItem[] | undefined): MemoryContextItem[] {
+  if (!Array.isArray(items) || !items.length) return [];
+  const groups = new Map<string, MemoryContextItem[]>();
+  for (const item of items) {
+    if (!item || item.role !== 'assistant' || typeof item.id !== 'string' || !item.id || typeof item.text !== 'string' || !item.text) continue;
+    if (!Array.isArray(item.forMessageIds) || !item.forMessageIds.length || !Number.isFinite(item.time)) continue;
+    const key = [...new Set(item.forMessageIds)].sort().join('\0');
+    const list = groups.get(key) ?? [];
+    list.push({
+      id: item.id,
+      role: 'assistant',
+      order: item.order,
+      forMessageIds: [...new Set(item.forMessageIds)],
+      text: item.text,
+      time: item.time,
+    });
+    groups.set(key, list);
+  }
+  const kept: MemoryContextItem[] = [];
+  const seenIds = new Set<string>();
+  let totalChars = 0;
+  for (const group of groups.values()) {
+    const fresh = group.filter((entry) => !seenIds.has(entry.id));
+    if (!fresh.length) continue;
+    const groupChars = fresh.reduce((sum, entry) => sum + entry.text.length, 0);
+    if (totalChars + groupChars > MAX_MEMORY_CONTEXT_CHARS) continue;
+    for (const entry of fresh) {
+      seenIds.add(entry.id);
+      kept.push(entry);
+    }
+    totalChars += groupChars;
+  }
+  return kept.map((entry, idx) => ({ ...entry, order: idx + 1 }));
+}
+
+function memoryBody(config: any, rows: any[], today: string, contextItems?: MemoryContextItem[]) {
+  const context = selectBudgetedContext(contextItems);
   return {
     model: config.model,
     max_tokens: 2400,
@@ -663,6 +722,7 @@ function memoryBody(config: any, rows: any[], today: string) {
           timezone: 'Asia/Shanghai',
           today,
           messages: rows.map((row) => ({ id: row.id, text: row.text, time: row.time })),
+          ...(context.length ? { context } : {}),
         }),
       },
     ],
@@ -677,6 +737,7 @@ export type MemoryExtractionCandidate = {
   kind?: string;
   event?: Record<string, unknown>;
   review?: boolean;
+  contextRefs?: MemoryContextEvidence[];
 };
 
 type EvidenceAssertion = {
@@ -1063,10 +1124,59 @@ function indexRowsById(rows: any[]) {
   return byId;
 }
 
+const vagueAckRe = /^(?:哈+|呵+|嘻+|嘿+|嗯+|哦+|啊+|呃+|行吧|好吧|这样啊|是吗|有吗|笑死|哈哈+|呵呵+|嘻嘻+|呜+|唉+)[。！!？?~～\s]*$/;
+const confirmAgreeRe = /(?:好啊|好的|行啊|可以|答应|没问题|说定了|就这么办|就这么说|去吧|来吧|一定去|我愿意|我同意|我记得|当然记得|没错|是的|对啊|确实)/;
+const bareAckOnlyRe = /^(?:好啊|好的|行啊|可以|没问题|我答应你|答应你|好呀|嗯好|行|对|是的|没错|我记得|当然记得)[，,。！!~～\s]*(?:我答应你|答应你|说定了|就这么定)?[，,。！!~～\s]*$/;
+const proposalFutureRe = /(?:下周|明天|后天|这周末|周末|改天|一起去|去看|去吃|约好|约你|要不要|去不去|吧[？?]?$|吗[？?]?$)/;
+const happenedClaimRe = /(?:去过|已经去|一起去(?:了|过)|曾一起去|那天去了|上周去了|昨天去了)/;
+const vagueDateRe = /(?:改天|哪天|有空(?:的时候)?|下次|以后再说|找个时间|回头)/;
+
+function shanghaiDateParts(ms: number): { year: number; month: number; day: number; weekday: number } {
+  const shifted = new Date(ms + 8 * 3600_000);
+  return {
+    year: shifted.getUTCFullYear(),
+    month: shifted.getUTCMonth() + 1,
+    day: shifted.getUTCDate(),
+    weekday: shifted.getUTCDay(), // 0 Sun .. 6 Sat
+  };
+}
+
+function formatShanghaiDay(ms: number): string {
+  const p = shanghaiDateParts(ms);
+  return `${String(p.year).padStart(4, '0')}-${String(p.month).padStart(2, '0')}-${String(p.day).padStart(2, '0')}`;
+}
+
+function relativeDateMismatch(sourceText: string, contextText: string, rowTime: number, eventWhen: unknown): boolean {
+  if (typeof eventWhen !== 'string' || !Number.isFinite(rowTime)) return false;
+  const combined = `${contextText} ${sourceText}`;
+  const eventDay = eventWhen.slice(0, 10);
+  if (vagueDateRe.test(combined) && !/\d{4}-\d{2}-\d{2}|\d{1,2}月\d{1,2}[日号]/.test(combined)) {
+    return true;
+  }
+  const dayMs = 86_400_000;
+  const today = shanghaiDateParts(rowTime);
+  const mondayOffset = today.weekday === 0 ? -6 : 1 - today.weekday;
+  const nextWeekMatch = /下(?:个)?(?:周|星期|礼拜)([一二三四五六日天])/.exec(combined);
+  if (nextWeekMatch) {
+    const map: Record<string, number> = { 一: 0, 二: 1, 三: 2, 四: 3, 五: 4, 六: 5, 日: 6, 天: 6 };
+    const targetOffset = mondayOffset + 7 + map[nextWeekMatch[1]];
+    const expected = formatShanghaiDay(rowTime + targetOffset * dayMs);
+    return eventDay !== expected;
+  }
+  if (/后天/.test(combined)) {
+    return eventDay !== formatShanghaiDay(rowTime + 2 * dayMs);
+  }
+  if (/明天/.test(combined)) {
+    return eventDay !== formatShanghaiDay(rowTime + dayMs);
+  }
+  return false;
+}
+
 function validateMemoryCandidateEntry(
   memory: unknown,
   rowsById: Map<string, { row: any; index: number }[]>,
   isValid: (schema: string, value: any) => boolean,
+  contextMap?: Record<string, MemoryContextMapEntry>,
 ):
   | { ok: true; candidate: MemoryExtractionCandidate; rowIndex: number }
   | { ok: false; unattributable: true; reason: MemoryIssueCode }
@@ -1120,7 +1230,91 @@ function validateMemoryCandidateEntry(
   if (memory.event !== undefined && memory.event !== null && !validEventPayload(memory.event)) {
     return { ok: false, unattributable: false, sourceId, reason: 'invalid-event' };
   }
+
+  let verifiedContextRefs: MemoryContextEvidence[] = [];
+  let combinedContextText = '';
+  if (memory.contextRefs !== undefined && memory.contextRefs !== null) {
+    if (!Array.isArray(memory.contextRefs) || memory.contextRefs.length > 4) {
+      return { ok: false, unattributable: false, sourceId, reason: 'invalid-field' };
+    }
+    const seenCtx = new Set<string>();
+    for (const ref of memory.contextRefs) {
+      if (!isPlainRecord(ref) || typeof ref.id !== 'string' || !ref.id || typeof ref.quote !== 'string') {
+        return { ok: false, unattributable: false, sourceId, reason: 'invalid-source' };
+      }
+      if (ref.quote.trim().length < 2) {
+        return { ok: false, unattributable: false, sourceId, reason: 'invalid-quote' };
+      }
+      const ctxEntry = contextMap?.[ref.id];
+      if (
+        !ctxEntry ||
+        !Array.isArray(ctxEntry.forMessageIds) ||
+        !ctxEntry.forMessageIds.includes(sourceId) ||
+        typeof ctxEntry.text !== 'string' ||
+        !Number.isFinite(ctxEntry.time) ||
+        (Number.isFinite(row.time) && ctxEntry.time > row.time)
+      ) {
+        return { ok: false, unattributable: false, sourceId, reason: 'invalid-source' };
+      }
+      if (!ctxEntry.text.includes(ref.quote)) {
+        return { ok: false, unattributable: false, sourceId, reason: 'invalid-quote' };
+      }
+      if (!seenCtx.has(ref.id)) {
+        seenCtx.add(ref.id);
+        verifiedContextRefs.push({ id: ref.id, quote: ref.quote });
+        combinedContextText += (combinedContextText ? '\n' : '') + ctxEntry.text;
+      }
+    }
+  }
+
   const trimmedText = memory.text.trim();
+  const trimmedSource = row.text.trim();
+
+  // Check relative date accuracy against the actual conversation time, not processing day.
+  if (memory.event !== undefined && memory.event !== null && relativeDateMismatch(trimmedSource, combinedContextText, row.time, memory.event.when)) {
+    return { ok: false, unattributable: false, sourceId, reason: 'invalid-event' };
+  }
+
+  let forceReview = false;
+  if (verifiedContextRefs.length > 0) {
+    // Questions and vague acknowledgements can never confirm assistant proposals.
+    if (
+      zhQuestionRe.test(trimmedSource) ||
+      enQuestionRe.test(trimmedSource) ||
+      vagueAckRe.test(trimmedSource)
+    ) {
+      return { ok: false, unattributable: false, sourceId, reason: 'invalid-quote' };
+    }
+    // Player preference/identity/boundary/allergy still require explicit player expression.
+    const summaryAssertions = extractAssertions(trimmedText);
+    const kind = memory.kind as string | undefined;
+    const isPlayerFactKind = kind === 'preference' || kind === 'boundary' || kind === 'fact';
+    if (isPlayerFactKind || summaryAssertions.some((a) => ['preference', 'dislike', 'allergy', 'avoid_consume', 'address', 'residence'].includes(a.family))) {
+      const playerAssertions = extractAssertions(trimmedSource);
+      const independentlySupported =
+        summaryAssertions.length > 0 &&
+        summaryAssertions.every((sa) =>
+          playerAssertions.some((pa) => pa.subject === sa.subject && pa.family === sa.family && pa.polarity === sa.polarity && pa.object === sa.object),
+        );
+      if (!independentlySupported) {
+        return { ok: false, unattributable: false, sourceId, reason: 'invalid-quote' };
+      }
+    }
+    // Do not turn an unhappened future proposal into a completed event.
+    if (proposalFutureRe.test(combinedContextText) && happenedClaimRe.test(trimmedText) && !happenedClaimRe.test(trimmedSource)) {
+      return { ok: false, unattributable: false, sourceId, reason: 'invalid-quote' };
+    }
+    // Non-explicit acknowledgement around assistant proposal cannot auto-commit as confirmed.
+    if (!confirmAgreeRe.test(trimmedSource)) {
+      forceReview = true;
+    }
+  } else {
+    // Without context evidence, bare acknowledgements cannot become standalone agreements/experiences/preferences.
+    if (bareAckOnlyRe.test(trimmedSource)) {
+      return { ok: false, unattributable: false, sourceId, reason: 'invalid-quote' };
+    }
+  }
+
   const verdict = assessMemoryEvidence(row.text, trimmedText, memory.quote);
   if (verdict.verdict === 'invalid') {
     return { ok: false, unattributable: false, sourceId, reason: verdict.reason };
@@ -1129,6 +1323,7 @@ function validateMemoryCandidateEntry(
     return { ok: false, unattributable: false, sourceId, reason: verdict.reason };
   }
   // Never copy model-supplied origin, confirmed, explicit, pinned, review, supersedes, or retired.
+  const review = forceReview || verdict.verdict === 'review';
   const candidate: MemoryExtractionCandidate = {
     sourceId,
     text: trimmedText,
@@ -1137,7 +1332,8 @@ function validateMemoryCandidateEntry(
     ...(memory.importance !== undefined ? { importance: memory.importance as number } : {}),
     ...(memory.kind !== undefined ? { kind: memory.kind as string } : {}),
     ...(memory.event !== undefined && memory.event !== null ? { event: copy(memory.event) } : {}),
-    ...(verdict.verdict === 'review' ? { review: true } : {}),
+    ...(verifiedContextRefs.length ? { contextRefs: verifiedContextRefs } : {}),
+    ...(review ? { review: true } : {}),
   };
   return { ok: true, candidate, rowIndex: index };
 }
@@ -1169,6 +1365,7 @@ function evaluateMemoryExtraction(
   result: any,
   rows: any[],
   isValid: (schema: string, value: any) => boolean,
+  contextMap?: Record<string, MemoryContextMapEntry>,
 ): MemoryExtractionOutcome {
   if (!isPlainRecord(result) || !Array.isArray(result.memories) || !isValid('memoryEnvelope', result)) {
     return {
@@ -1195,7 +1392,7 @@ function evaluateMemoryExtraction(
   let unattributableReason: MemoryIssueCode | undefined;
 
   result.memories.forEach((memory: unknown, order: number) => {
-    const check = validateMemoryCandidateEntry(memory, rowsById, isValid);
+    const check = validateMemoryCandidateEntry(memory, rowsById, isValid, contextMap);
     if ('candidate' in check) {
       validEntries.push({ candidate: check.candidate, rowIndex: check.rowIndex, order });
     } else if ('sourceId' in check) {
@@ -1264,12 +1461,12 @@ function evaluateMemoryExtraction(
   };
 }
 
-function memoryCandidates(result: any, rows: any[], isValid: (schema: string, value: any) => boolean) {
+function memoryCandidates(result: any, rows: any[], isValid: (schema: string, value: any) => boolean, contextMap?: Record<string, MemoryContextMapEntry>) {
   if (!isPlainRecord(result) || !Array.isArray(result.memories)) return [];
   const rowsById = indexRowsById(rows);
   const items: MemoryExtractionCandidate[] = [];
   for (const memory of result.memories) {
-    const check = validateMemoryCandidateEntry(memory, rowsById, isValid);
+    const check = validateMemoryCandidateEntry(memory, rowsById, isValid, contextMap);
     if (check.ok) items.push(check.candidate);
   }
   return items;
