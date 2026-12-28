@@ -22,6 +22,7 @@ type Generated = {
   text: string; plan?: unknown; presentation?: unknown; diagnostic?: Fields; appearanceEvent?: unknown;
   sceneMark?: string; appearanceNotice?: string; textNotice?: string;
   dialoguePlan?: unknown; sceneAction?: string; sceneChange?: string;
+  usage?: StoredMessage['usage'];
 };
 
 function messages(beats: DialogueBeat[]) {
@@ -243,6 +244,7 @@ export async function runDialogue(input: Input, options: DialogueOptions, ports:
       return {
         id: ports.newId(), turnId, sequence: index + 1, time: ports.now(), role: 'assistant', channel, presentation,
         text: line + (turn && notice && index === parts.length - 1 ? '\n\n' + notice : ''), spokenText: line,
+        ...(index === 0 && turn?.usage ? { usage: turn.usage } : {}),
         ...(plan || Object.keys(cue).length ? { delivery: part } : {}), ...options.story,
         ...(localMemory ? { localMemory: true } : {}),
       };

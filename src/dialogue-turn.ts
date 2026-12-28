@@ -303,6 +303,7 @@ export function createDialogueTurn(ports: TurnPorts) {
       const approved = !fallback && complete.text === text && !generated?.diagnostic?.truncated;
       return {
         ...complete,
+        ...(generated?.usage ? { usage: generated.usage } : {}),
         appearanceEvent: complete.text === text ? appearanceEvent : null,
         ...(approved ? {
           dialoguePlan: head?.plan,

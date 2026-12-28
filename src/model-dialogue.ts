@@ -20,6 +20,24 @@ import { DialoguePrefix, StreamDialogueFilter } from './dialogue-stream';
 import { instruction as realityInstruction, type RealityContext } from './reality-context';
 
 type Fields = Record<string, unknown>;
+type Usage = { prompt_tokens?: number; completion_tokens?: number; total_tokens?: number };
+
+export function responseUsage(value: unknown): Usage | undefined {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
+  const usage = (value as Fields).usage;
+  if (!usage || typeof usage !== 'object' || Array.isArray(usage)) return undefined;
+  const read = (key: string) => {
+    const number = (usage as Fields)[key];
+    return Number.isSafeInteger(number) && (number as number) >= 0 ? number as number : undefined;
+  };
+  const prompt_tokens = read('prompt_tokens') ?? read('input_tokens');
+  const completion_tokens = read('completion_tokens') ?? read('output_tokens');
+  const total_tokens = read('total_tokens') ?? (prompt_tokens !== undefined && completion_tokens !== undefined
+    ? prompt_tokens + completion_tokens
+    : undefined);
+  if (prompt_tokens === undefined && completion_tokens === undefined && total_tokens === undefined) return undefined;
+  return { prompt_tokens, completion_tokens, total_tokens };
+}
 type Instructions = NonNullable<Parameters<typeof inlineProtocolInstruction>[0]>;
 type Evidence = { voice?: string; error?: string; summary?: string; evidence?: string; sourceIds?: string[] };
 type Review = { ok: boolean; reason: string; sourceIds?: string[] };
@@ -474,6 +492,7 @@ export async function generateDialogue(
         emit(prefixParser ? prefixParser.push(delta) : packetParser ? packetParser.push(delta) : filter ? filter.push(delta) : delta);
     },
   );
+  const usage = responseUsage(data);
   if (!valid()) throw Error('记忆或共享授权已改变，旧回复已取消。');
   if (packetParser) emit(packetParser.finish().tail);
   filter?.finish();
@@ -534,8 +553,7 @@ export async function generateDialogue(
     onHead?.(completed.head);
     if (decoded && completed.plan) Object.assign(decoded, { head: { ...completed.head, plan: completed.plan } });
   }
-  return (
-    decoded ||
-    result + (mode !== 'touch-library' && content.trim().length > result.length ? '\n\n' + ports.text.warning : '')
-  );
+  if (decoded) return { ...decoded, ...(usage ? { usage } : {}) };
+  const outputText = result + (mode !== 'touch-library' && content.trim().length > result.length ? '\n\n' + ports.text.warning : '');
+  return structured && usage ? { text: outputText, usage } : outputText;
 }

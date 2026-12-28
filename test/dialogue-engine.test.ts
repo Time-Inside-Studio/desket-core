@@ -4,7 +4,7 @@ import { runDialogue, type DialoguePorts, type DialogueRequest } from '../src/di
 import type { SessionRecord } from '../src/chat-session';
 import type { RuntimeSignal, StoredMessage } from '../src/platform-adapter';
 
-function createHarness(options: { memoryPolicy?: SessionRecord['memoryPolicy']; config?: Record<string, unknown>; generate?: (request: DialogueRequest) => Promise<{ text: string; presentation?: unknown }> } = {}) {
+function createHarness(options: { memoryPolicy?: SessionRecord['memoryPolicy']; config?: Record<string, unknown>; generate?: (request: DialogueRequest) => Promise<{ text: string; presentation?: unknown; usage?: StoredMessage['usage'] }> } = {}) {
   let aborted = false;
   let current = true;
   let activeId = 'session-1';
@@ -102,6 +102,15 @@ test('streams a successful reply and appends the complete turn with matching con
   ]);
   expect(harness.remembered).toHaveLength(1);
   expect(harness.pending.at(-1)).toBeNull();
+});
+
+test('persists reported token usage on the assistant message', async () => {
+  const harness = createHarness({ generate: async () => ({
+    text: '你好', presentation: { mood: 'warm' }, usage: { prompt_tokens: 12, completion_tokens: 4, total_tokens: 16 },
+  }) });
+  await run(harness.ports);
+  expect(harness.appended[0].rows[1].usage).toEqual({ prompt_tokens: 12, completion_tokens: 4, total_tokens: 16 });
+  expect(harness.published[0].assistant.usage).toEqual({ prompt_tokens: 12, completion_tokens: 4, total_tokens: 16 });
 });
 
 test('cancels aborted work and rejects a completed reply after the active session changes', async () => {
