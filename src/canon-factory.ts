@@ -295,11 +295,10 @@ function createCanon({
     );
   }
 
-  function allowed(row: any, input: any = {}) {
-    const context = normalizeContext(input),
-      group = row.id.replace(/_\d+$/, '');
+  function sourceAllowed(id: string, context: any) {
+    const group = id.replace(/_\d+$/, '');
 
-    if (row.actor !== Pack.manifest.identity.actor || quarantined.has(row.id)) return false;
+    if (quarantined.has(id)) return false;
 
     const required = groupGates[group];
 
@@ -311,14 +310,27 @@ function createCanon({
     )
       return false;
 
-    const gate = gates[row.id];
+    const gate = gates[id];
 
     if (
       gate &&
-      (!gate.groups.every((id: string) => context.story.unlockedGroups.includes(id)) ||
+      (!gate.groups.every((groupId: string) => context.story.unlockedGroups.includes(groupId)) ||
         gate.relationshipBranch !== context.story.relationshipBranch)
     )
       return false;
+
+    return true;
+  }
+
+  function summaryRuleAllowed(rule: any, context: any) {
+    return ruleAllowed(rule, context) && rule.sourceIds.every((id: string) => sourceAllowed(id, context));
+  }
+
+  function allowed(row: any, input: any = {}) {
+    const context = normalizeContext(input),
+      group = row.id.replace(/_\d+$/, '');
+
+    if (row.actor !== Pack.manifest.identity.actor || !sourceAllowed(row.id, context)) return false;
 
     if (publicIds.has(row.id)) return true;
 
@@ -461,7 +473,9 @@ function createCanon({
 
   function summaryData(input: any = {}) {
     const context = normalizeContext(input),
-      facts = [...profile.relationships, ...profile.worldview].filter((rule) => ruleAllowed(rule, context));
+      facts = [...profile.relationships, ...profile.worldview].filter((rule) => summaryRuleAllowed(rule, context)),
+      styleRules = profile.styleRules.filter((rule: any) => summaryRuleAllowed(rule, context)),
+      catchphrases = profile.catchphrases.filter((rule: any) => summaryRuleAllowed(rule, context));
 
     const score = (rule: any) => tokens(context.text).filter((t) => JSON.stringify(rule).includes(t)).length;
 
@@ -501,9 +515,11 @@ function createCanon({
         .slice(0, 2)
         .map((rule) => `对象[${rule.sourceIds.join(',')}] ${rule.name || rule.topic}：${rule.attitude || rule.fact}`),
 
-      ...profile.styleRules.map((rule: any) => `语气：${rule.text}`),
+      ...styleRules.map((rule: any) => `语气：${rule.text}`),
 
-      `口癖（按对象、情绪选用，不机械堆砌）：${profile.catchphrases.map((rule: any) => rule.text).join('；')}`,
+      ...(catchphrases.length
+        ? [`口癖（按对象、情绪选用，不机械堆砌）：${catchphrases.map((rule: any) => rule.text).join('；')}`]
+        : []),
 
       `边界：${profile.oocBoundaries.join('；')}`,
 
@@ -530,9 +546,10 @@ function createCanon({
 
     const player = profile.playerRelationship;
 
-    const playerSpine = player?.instruction
-      ? `对主角的当前语气[${player.sourceIds.join(',')}]：${player.instruction}`
-      : '';
+    const playerSpine =
+      player?.instruction && summaryRuleAllowed(player, context)
+        ? `对主角的当前语气[${player.sourceIds.join(',')}]：${player.instruction}`
+        : '';
 
     const personaSpine = profile.personaSpine ? `复核人设：${profile.personaSpine}` : '';
 
