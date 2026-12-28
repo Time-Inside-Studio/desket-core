@@ -168,11 +168,18 @@ export function groupSpeakerContext(participants: Data[], speaker: Data, referen
 }
 
 // The budget covers spontaneous replies after the latest user message, not the life of the group.
-export const groupLimits = { spontaneous: 8, round: 6, recent: 16, message: 500, history: 2000 } as const;
+export const groupLimits = { spontaneous: 8, round: 6, recent: 48, recentChars: 4200, message: 500, history: 2000 } as const;
 
 export function groupWindow(record: Data) {
   const participants: Data[] = record.participants.map(({ characterId, name }: Data) => ({ characterId, name }));
-  const recent: Data[] = record.lines.slice(-groupLimits.recent).map(({ id, speaker, name, text }: Data) => ({ id, speaker, name, text }));
+  const recent: Data[] = [];
+  let remaining = groupLimits.recentChars;
+  for (const { id, speaker, name, text } of record.lines.slice(-groupLimits.recent).reverse()) {
+    const size = text.length + (name?.length ?? 0) + 16;
+    if (recent.length >= groupLimits.spontaneous && size > remaining) break;
+    recent.unshift({ id, speaker, name, text });
+    remaining -= size;
+  }
   let sent = 0;
   for (let i = recent.length - 1; i >= 0 && recent[i].speaker !== 'user'; i--) sent++;
   const mentioned: string[] = [];

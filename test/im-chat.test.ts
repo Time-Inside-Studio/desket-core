@@ -67,10 +67,12 @@ test('a delayed follow-up keeps mentions across rapid corrections and remains bo
 
 test('local speeds adjust both collection and individual bubbles', async () => {
   const { collectDelay, replyDelay, replySpeed } = await import('../src/im-chat');
-  expect(replySpeed('other')).toBe('normal');
-  expect(['fast', 'normal', 'slow'].map(collectDelay)).toEqual([150, 420, 1200]);
-  expect(['fast', 'normal', 'slow'].map(s => replyDelay(650, s))).toEqual([325, 650, 1800]);
-  expect(replyDelay(0, 'slow')).toBe(1800);
+  expect(replySpeed('other')).toBe('slow');
+  expect(replySpeed('normal')).toBe('slow');
+  expect(['fast', 'normal', 'slow'].map(collectDelay)).toEqual([0, 420, 420]);
+  expect(['fast', 'normal', 'slow'].map(s => replyDelay(650, s))).toEqual([0, 650, 650]);
+  expect(replyDelay(0, 'slow', '你好', true)).toBe(990);
+  expect(replyDelay(8000, 'fast', '你好', true)).toBe(0);
   expect(replyDelay(20000, 'slow')).toBeGreaterThanOrEqual(20000);
 });
 

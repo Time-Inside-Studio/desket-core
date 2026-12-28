@@ -35,7 +35,7 @@ test('topic continuation, local semantic history and extractive summaries respec
   expect(snapshot.search('旅行')).toEqual(['玩家：约好去海边旅游']);
   expect(snapshot.search('咖啡')).toEqual([]);
   expect(contextIntent('还是去那里吧', [user('去海边旅游')]).query).toContain('海边');
-  expect(contextIntent('早安', [user('帮我查一下之前的约定')]).deep).toBe(false);
+  expect(contextIntent('早安', []).query).toBe('早安');
   index.update('first', [user('下次要复习'), ...history]);
   expect(snapshot.valid()).toBe(false);
   expect(snapshot.search('旅行')).toEqual([]);
@@ -233,4 +233,18 @@ test('generic fact lookup keeps gated facts out of both the stable profile and d
   expect(chat('灯塔').summary).not.toContain('灯塔');
   expect(chat('灯塔').evidence).toBe('事实：灯塔位于海边');
   expect(chat('早安').evidence).toBe('');
+});
+
+test('short exchanges expand, long ones shrink and only omitted messages are compressed', () => {
+  const select = (history: {role: string; content: string}[]) => selectContext({
+    enhanced: false, history, memories: [], earlier: [], evidence: '', worldbook: '', summary: '', compress: true,
+  });
+  const short = Array.from({length: 80}, (_, index) => user('消息' + index));
+  const window = select(short);
+  expect(window.history).toEqual(short.slice(-64));
+  expect(window.earlier).toEqual(['玩家：消息12', '玩家：消息13', '玩家：消息14', '玩家：消息15']);
+  const long = select(short.map(row => user(row.content + '长'.repeat(500))));
+  expect(long.history.length).toBeLessThan(12);
+  expect(long.earlier.every(line => line.endsWith('…'))).toBe(true);
+  expect(select(short.slice(0, 25)).earlier).toEqual([]);
 });

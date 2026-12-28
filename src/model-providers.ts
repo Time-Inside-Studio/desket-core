@@ -16,8 +16,8 @@ export const modelProtocols = {
 };
 export function outputMode(provider: unknown, base: unknown) {
   if (provider === 'messages' || provider === 'interactions') return 'schema';
-  if (provider !== 'responses') return 'packet';
   const host = /^https:\/\/([^/:?#]+)/i.exec(String(base))?.[1].toLowerCase();
+  if (provider !== 'responses') return host === 'api.openai.com' ? 'strict' : 'object';
   if (['api.minimax.cn', 'api.minimax.io', 'api-us.minimax.io', 'api.minimaxi.com'].includes(host || '')) return 'prompt';
   if (['open.bigmodel.cn', 'api.z.ai', 'api.xiaomimimo.com'].includes(host || '')) return 'object';
   return host === 'api.deepseek.com' ? 'schema' : 'strict';

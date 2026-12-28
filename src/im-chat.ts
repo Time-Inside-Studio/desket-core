@@ -5,22 +5,24 @@ import type { StoredMessage } from './platform-adapter';
 // One quiet window per conversation. New sends restart the window, never the transcript.
 export const imTiming = { collectMs: 420, messageGapMs: 650 } as const;
 export function replySpeed(value: unknown) {
-  return value === 'fast' || value === 'slow' ? value : 'normal';
+  // Legacy standard and slow settings both retain a conversational pause.
+  return value === 'fast' ? 'fast' : 'slow';
 }
 
-// Local pacing in milliseconds. Keep authored pauses at standard speed and cap
-// extra typing time at eight seconds without shortening longer authored pauses.
 export function collectDelay(speed: unknown) {
-  return speed === 'fast' ? 150 : speed === 'slow' ? 1200 : imTiming.collectMs;
+  return replySpeed(speed) === 'fast' ? 0 : imTiming.collectMs;
 }
 
-export function replyDelay(ms: number, speed: unknown) {
-  if (speed === 'fast') return Math.round(ms / 2);
-  if (speed === 'slow') return Math.max(1800, ms, Math.min(8000, ms * 2));
-  return ms;
+// Local delivery times in ms. Authored pauses can extend the reading interval.
+export function replyDelay(ms: number, speed: unknown, text = '', first = false) {
+  if (speed === 'fast') return 0;
+  if (speed === undefined) return ms;
+  const thinkingMs = first ? 900 : imTiming.messageGapMs;
+  const typingMs = Math.min(3000, Array.from(text).length * 45);
+  return Math.max(ms, thinkingMs + typingMs);
 }
 
-// Only validated, user-facing dialogue is eligible. This object belongs to a
+// Only decoded dialogue text is eligible. This object belongs to a
 // live chat instance and never enters a session snapshot or memory extractor.
 export class UnsentReply {
   private pending?: { scope: string; after: string; lines: string[] };
@@ -35,10 +37,15 @@ export class UnsentReply {
     else this.clear();
   }
 
-  take(scope: string, id: string) {
+  peek(scope: string, id: string) {
     const draft = this.pending;
-    this.clear();
     if (draft?.scope === scope && draft.after === id) return draft.lines;
+  }
+
+  take(scope: string, id: string) {
+    const lines = this.peek(scope, id);
+    this.clear();
+    return lines;
   }
 
   clear() { this.pending = undefined; }

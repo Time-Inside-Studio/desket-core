@@ -41,6 +41,8 @@ function attemptOptions(
   routing?: Routing,
 ) {
   const outgoing = { ...body, model: candidate.model };
+  // A switched provider can answer directly. Lookups must stay on the original route.
+  if (index > 0 && 'tools' in outgoing) delete outgoing.tools;
   if (candidate.maxOutputTokens !== undefined)
     outgoing.max_tokens = Math.min(body.max_tokens ?? candidate.maxOutputTokens, candidate.maxOutputTokens);
   return {

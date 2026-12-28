@@ -1,7 +1,7 @@
 import { HEAD_START, BODY_START, END_MARKER } from './dialogue-packet';
 import { DialoguePrefix } from './dialogue-stream';
 import { outputMode } from './model-providers';
-import { continuations, planInstruction, sceneCue } from './dialogue-plan';
+import { continuations, sceneCue } from './dialogue-plan';
 
 type Fields = Record<string, unknown>;
 const intents = ['respond', 'share', 'tease', 'care', 'explain', 'ask', 'accept', 'decline', 'defer'];
@@ -17,6 +17,28 @@ function fields(value: unknown, allowed: string[], required = allowed): Fields {
   return value as Fields;
 }
 
+// A beat consumes consecutive segments. The model writes each line only once.
+function expandPlan(value: unknown, segments: Fields[]) {
+  const plan = value as { beats?: Fields[]; continuation?: string } | undefined;
+  if (!Array.isArray(plan?.beats)) return value;
+  if (!plan.beats.length) {
+    if (plan.continuation === 'await-user') return;
+    return { ...plan, beats: [{ kind: 'message', text: segments.map(row => row.text).join('') }] };
+  }
+  if (!plan.beats.some(item => item?.count !== undefined)) return value; // Legacy text beats.
+  if (plan.beats.length > 4) return;
+  let index = 0;
+  const beats = [];
+  for (const item of plan.beats) {
+    const count = item?.count;
+    if (typeof count !== 'number' || !Number.isInteger(count) || count < 0 || index + count > segments.length) return;
+    const text = segments.slice(index, index + count).map(row => row.text).join('');
+    index += count;
+    beats.push({ ...item, text });
+  }
+  if (index === segments.length) return { ...plan, beats };
+}
+
 export function structuredDialogue(mode: ReturnType<typeof outputMode>, moods: {id:string}[], appearance: boolean,
   marks: string[], single = false, choices: string[] = [], actionsAvailable: readonly string[] = []) {
   const ids = moods.length ? moods.map(row => row.id) : ['neutral'];
@@ -27,17 +49,17 @@ export function structuredDialogue(mode: ReturnType<typeof outputMode>, moods: {
     ...(choices.length ? { sceneChange: choice(['', ...choices]) } : {}),
   };
   const beat = object({
-    kind: choice(['message','action','pause']), text: {type:'string'}, pauseMs: {type:'integer'},
+    kind: choice(['message','action','pause']), count: {type:'integer'}, pauseMs: {type:'integer'},
     typingMs: {type:'integer'}, interruptible: {type:'boolean'}, ...scene,
   });
   const plan = object({ version: {type:'integer'}, continuation: choice([...continuations]), beats: {type:'array', items:beat} });
   const targets = single ? changes : desktopChanges;
   const step = object(Object.fromEntries(targets.map(key => [key, {type:'string'}])));
   const properties = {
+    segments: {type:'array', items:segment},
     intent: choice(intents), happiness: {type:'integer'}, desktopAction: choice(actions),
     ...(appearance ? {appearance: {type:'array',items:step}} : {}),
     ...scene,
-    segments: {type:'array', items:segment},
     plan,
   };
   const schema = object(properties);
@@ -47,16 +69,21 @@ export function structuredDialogue(mode: ReturnType<typeof outputMode>, moods: {
   };
   const emptyScene = Object.fromEntries(Object.keys(scene).map(key => [key, key === 'sceneAction' ? 'none' : '']));
   const example = {
-    intent:'respond', happiness:1, desktopAction:'none', ...(appearance ? {appearance:[]} : {}), ...emptyScene,
     segments:[{mood:ids[0],action:-1,text:'我在。'}],
-    plan:{version:1,continuation:'await-user',beats:[{kind:'message',text:'我在。',pauseMs:0,typingMs:0,interruptible:true,...emptyScene}]},
+    intent:'respond', happiness:1, desktopAction:'none', ...(appearance ? {appearance:[]} : {}), ...emptyScene,
+    ...(format?.type === 'json_schema' ? {plan:{version:1,continuation:'await-user',beats:[]}} : {}),
   };
   const instruction = [
     '只输出一个 JSON 对象，按示例顺序填写所有字段。台词分段，text 只写角色说的话，不写控制标记。', JSON.stringify(example),
     'intent 取值 ' + intents.join('/') + '，happiness 为 0 到 3 的整数，desktopAction 只能是 none 或 hug。',
     '每段先填 mood 和 action，action 为 -1 表示无动作，非负数表示在本段开头完成的 appearance 数组下标。表情表：' + JSON.stringify(moods),
     appearance ? '仅接受明确的外观请求时填 intent=accept 并按顺序填写 appearance 数组，最多' + (single ? 1 : 16) + '项，保持时填 []。每项所有字段均为字符串，未变字段填空字符串：' + JSON.stringify(targets) : '',
-    planInstruction,
+    '连续消息合并理解，以最新更正为准。普通回复一条，必要时分条。plan 示例：' + JSON.stringify({
+      version:1, continuation:'await-user', beats:[{kind:'message', count:1, pauseMs:0, typingMs:0, interruptible:true, ...emptyScene},
+        {kind:'message', count:1, pauseMs:600, typingMs:0, interruptible:true, ...emptyScene}],
+    }),
+    '每个 beat 用 count 顺序消费 segments 的段数，合计覆盖全部台词，台词仅写一次。最多4个节拍，message 发言，action 演出，pause 停顿，静默时 count 为0。普通单条可用空 beats。',
+    'continuation 常规 await-user，告别或谢绝打扰 end，稍后主动补充 continue，需按约再联系时选 check-in-30m、check-in-1h、check-in-3h。只写本轮台词。',
   ].filter(Boolean).join('\n');
   // Decode via the existing internal presentation path. A provider never needs to emit sentinels.
   function decode(text:string) {
@@ -99,7 +126,7 @@ export function structuredDialogue(mode: ReturnType<typeof outputMode>, moods: {
       return '[m:'+mood+']'+(action !== -1 ? '[a:'+action+']' : '')+item.text;
     }).join('');
     if (/<<<DESKET:/.test(JSON.stringify(head))) invalid();
-    return {head,plan:rawPlan,content:HEAD_START+JSON.stringify(head)+BODY_START+body+END_MARKER};
+    return {head,plan:expandPlan(rawPlan, segments as Fields[]),content:HEAD_START+JSON.stringify(head)+BODY_START+body+END_MARKER};
   }
   return {format,instruction,decode};
 }

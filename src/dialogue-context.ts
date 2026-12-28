@@ -4,7 +4,11 @@ export type ContextRow = { role: string; content: string };
 // Limits are messages or UTF-16 code units, never provider token estimates.
 export const contextLimits = Object.freeze({
   archive: 200,
-  recent: 12,
+  recent: 12, // Search default for callers without a visible history size.
+  maxRecent: 64,
+  messageOverhead: 16, // Character allowance for message framing.
+  digestRows: 4,
+  digestChars: 120,
   excerpt: 240,
   query: 256,
   normal: 5600,
@@ -13,32 +17,13 @@ export const contextLimits = Object.freeze({
   memories: 1200,
   evidence: 1800,
 });
-const recall = /之前|上次|那次|记得|回忆|以前|约好|说过|聊天记录|记忆|往事|remember|last time/i;
-const lore = /原作|设定|背景资料|世界书|剧情|身世|来历|lore|backstory/i;
-const lookup = /查一查|查一下|查查|查找|搜索|检索|翻翻|翻查|仔细回忆|帮我查|look up|search/i;
-
+// Retrieval hints never gate access to tools.
 export function contextIntent(text: string, history: ContextRow[]) {
-  const continuation =
-    /那个|那里|那边|那件|那他|那她|刚才|接着|接下来|继续|后来呢|然后呢|还是去|what about|continue/i.test(text);
-  const subject = continuation
-    ? history
-        .slice(-6)
-        .filter((row) => row.role === 'user')
-        .slice(-2)
-        .map((row) => row.content.slice(-100))
-        .reverse()
-        .join('\n')
-    : '';
-  const query = subject ? text + '\n' + subject : text;
+  const previous = history.slice(-6).filter(row => row.role === 'user').at(-1);
+  const short = text.length <= 24 && previous && previous.content !== text;
   return {
-    query,
-    recall: recall.test(query),
-    lore: lore.test(query),
-    deep:
-      lookup.test(text) &&
-      !/(不用|不要|禁止|别|无需).{0,6}(查|搜索|检索|翻|回忆)/.test(text) &&
-      (recall.test(text) || lore.test(text)),
-    enhanced: continuation || recall.test(text) || lore.test(text) || text.length > 100,
+    query: short ? text + '\n' + previous.content.slice(-100) : text,
+    enhanced: text.length > 100,
   };
 }
 const features = (content: string) => ({ words: tokens(content), topics: describe(content).topics });
@@ -72,10 +57,7 @@ export class ConversationIndex {
         existing.get(role + '\n' + content) ?? { role, content, ...features(content.slice(0, 2000)) },
     );
     const earlier = this.rows.slice(0, -contextLimits.recent);
-    const highlights = earlier.filter(
-      (r) => r.role === 'user' && /约好|打算|决定|计划|喜欢|不想|下次|以后/.test(r.content),
-    );
-    this.summary = highlights
+    this.summary = earlier.filter(row => row.role === 'user')
       .slice(-3)
       .map((r) => r.content.slice(0, 150))
       .join('\n');
@@ -85,12 +67,12 @@ export class ConversationIndex {
     return {
       valid: () => revision === this.revision,
       summary: this.summary,
-      search: (text: string) => {
+      search: (text: string, visible: number = contextLimits.recent) => {
         if (revision !== this.revision) return [];
         const query = features(text.slice(0, contextLimits.query));
         const words = new Set(query.words);
         return this.rows
-          .slice(0, -contextLimits.recent)
+          .slice(0, Math.max(0, this.rows.length - visible))
           .reverse()
           .map((row) => {
             const lexical = row.words.filter((term) => words.has(term)).length;
@@ -115,7 +97,8 @@ export function selectContext(input: {
   enhanced: boolean;
   history: ContextRow[];
   memories: string[];
-  earlier: string[];
+  earlier: string[] | ((visible: number) => string[]);
+  compress?: boolean;
   evidence: string;
   worldbook: string;
   summary: string;
@@ -126,7 +109,7 @@ export function selectContext(input: {
     0,
     (input.enhanced ? limits.enhanced : limits.normal) - input.worldbook.length - input.summary.length,
   );
-  const seen = new Set(input.summary.split('\n'));
+  const seen = new Set([...input.summary.split('\n'), ...input.worldbook.split('\n')]);
   const take = (values: string[], max: number) => {
     const selected: string[] = [];
     for (const value of values) {
@@ -139,6 +122,7 @@ export function selectContext(input: {
       )
         continue;
       seen.add(value);
+      seen.add(value.replace(/^(玩家|角色)：/, ''));
       selected.push(value);
       remaining -= size;
       max -= size;
@@ -147,19 +131,32 @@ export function selectContext(input: {
   };
   const history: ContextRow[] = [];
   let historyBudget = Math.min(limits.history, Math.floor(remaining * 0.6));
-  for (const row of input.history.slice(-limits.recent).reverse()) {
-    if (history.length >= 2 && row.content.length > historyBudget) break;
+  for (const row of input.history.slice(-limits.maxRecent).reverse()) {
+    const size = row.content.length + limits.messageOverhead;
+    if (history.length >= 2 && size > historyBudget) break;
     history.unshift(row);
-    seen.add(row.content);
-    historyBudget -= row.content.length;
-    remaining -= row.content.length;
+    historyBudget -= size;
+    remaining -= size;
   }
   // A clipped window should not start mid-turn.
   if (history.length < input.history.length && history.length > 2 && history[0].role === 'assistant') {
-    remaining += history.shift()!.content.length;
+    remaining += history.shift()!.content.length + limits.messageOverhead;
   }
+  for (const row of history) seen.add(row.content);
   const memories = take(input.memories, limits.memories);
-  const earlier = take(input.earlier, limits.excerpt * 4 + 20);
+  const matches = typeof input.earlier === 'function' ? input.earlier(history.length) : input.earlier;
+  const earlier = take(matches, limits.excerpt * 4 + 20);
+  // Use only the omitted prefix for the extractive summary.
+  if (input.compress && history.length < input.history.length) {
+    const omitted = input.history.slice(0, input.history.length - history.length);
+    const digest = omitted.slice(-limits.digestRows).flatMap(({ role, content }) => {
+      if (seen.has(content)) return [];
+      const chars = Array.from(content);
+      const excerpt = chars.length > limits.digestChars ? chars.slice(0, limits.digestChars).join('') + '…' : content;
+      return [(role === 'user' ? '玩家：' : '角色：') + excerpt];
+    });
+    earlier.push(...take(digest, limits.digestRows * (limits.digestChars + 5)));
+  }
   const evidence = take(input.evidence.split('\n'), input.enhanced ? limits.evidence : 600).join('\n');
   return { history, memories, earlier, evidence };
 }

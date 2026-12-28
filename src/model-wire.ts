@@ -38,6 +38,34 @@ function parts(content: unknown, protocol:string, assistant:boolean) {
   });
 }
 
+function nativeTools(protocol: string, tools: Json[]) {
+  return tools.map(({ function: fn }) => {
+    if (protocol === 'messages') return { name: fn.name, description: fn.description, input_schema: fn.parameters };
+    return { type: 'function', ...fn };
+  });
+}
+
+// Replay the original provider's function items only within this stateless turn.
+function appendToolResults(protocol: string, input: Json[], assistant: Json, results: Json[]) {
+  const steps = assistant.nativeSteps;
+  if (!Array.isArray(steps) || results.length !== assistant.tool_calls.length) failure();
+  if (protocol === 'messages') {
+    input.push({ role: 'assistant', content: steps });
+    input.push({ role: 'user', content: results.map(row => ({
+      type: 'tool_result', tool_use_id: row.tool_call_id, content: row.content,
+    })) });
+    return;
+  }
+  input.push(...steps);
+  results.forEach((row, index) => {
+    const call = assistant.tool_calls[index];
+    if (row.tool_call_id !== call.id) failure();
+    input.push(protocol === 'responses'
+      ? { type: 'function_call_output', call_id: call.id, output: row.content }
+      : { type: 'function_result', name: call.function.name, call_id: call.id, result: [{ type: 'text', text: row.content }] });
+  });
+}
+
 /** No host, URL or credential is ever selected by the model. */
 export function encodeModelRequest(protocol:string, body:Json, stream:boolean, base=''): Json {
   const { sampling: rawSampling, ...requestBody } = body;
@@ -47,10 +75,21 @@ export function encodeModelRequest(protocol:string, body:Json, stream:boolean, b
     const { top_k, ...standard } = sampling;
     return {...requestBody, ...standard, ...(top_k !== undefined && host !== 'api.openai.com' ? {top_k} : {})};
   }
-  if (!['responses','messages','interactions'].includes(protocol) || body.tools) return failure();
+  if (!['responses','messages','interactions'].includes(protocol)) return failure();
   const instructions:string[] = [];
   const input:Json[] = [];
+  let assistantCall: Json | undefined;
+  const results: Json[] = [];
   for (const row of body.messages) {
+    if (row.role === 'assistant' && row.tool_calls) {
+      assistantCall = row;
+      continue;
+    }
+    if (row.role === 'tool') {
+      if (!assistantCall) failure();
+      results.push(row);
+      continue;
+    }
     if (row.role === 'system' || row.role === 'developer') {
       instructions.push(Array.isArray(row.content) ? row.content.map((p:Json)=>p.text).join('\n') : String(row.content));
       continue;
@@ -63,6 +102,11 @@ export function encodeModelRequest(protocol:string, body:Json, stream:boolean, b
   }
   const system = instructions.join('\n\n');
   const request:Json = {model:body.model,stream};
+  if (assistantCall) appendToolResults(protocol, input, assistantCall, results);
+  if (body.tools) {
+    request.tools = nativeTools(protocol, body.tools);
+    if (protocol === 'responses' && host === 'api.openai.com') request.include = ['reasoning.encrypted_content'];
+  }
   const format = body.response_format;
   const schema = format?.json_schema?.schema;
   if (protocol === 'messages') {
@@ -112,7 +156,9 @@ function outputText(protocol:string,data:Json):string {
   return data.output_text || (data.output || []).filter((s:Json)=>s.type==='message').map((s:Json)=>textParts(s.content,'output_text')).join('');
 }
 function finish(protocol:string,data:Json) {
+  if (protocol === 'interactions' && data.status === 'requires_action') return 'tool_calls';
   if (protocol==='messages') {
+    if (data.stop_reason === 'tool_use') return 'tool_calls';
     if (data.stop_reason==='end_turn' || data.stop_reason==='stop_sequence') return 'stop';
     if (data.stop_reason==='refusal') return 'content_filter';
     return data.stop_reason==='max_tokens'?'length':null;
@@ -135,9 +181,31 @@ function envelope(text:string,reason:string|null,raw?:Json) {
   }
   return value;
 }
+function withTools(protocol: string, response: Json, steps?: Json[]) {
+  const kind = protocol === 'messages' ? 'tool_use' : 'function_call';
+  const calls = steps?.filter(step => step.type === kind);
+  const choice = response.choices[0];
+  if (!calls?.length) {
+    if (choice.finish_reason === 'tool_calls') failure();
+    return response;
+  }
+  if (!['stop', 'tool_calls'].includes(choice.finish_reason)) failure();
+  choice.finish_reason = 'tool_calls';
+  choice.message.nativeSteps = steps;
+  choice.message.tool_calls = calls.map(call => {
+    const args = protocol === 'messages' ? call.input : call.arguments;
+    return {
+      type: 'function', id: protocol === 'responses' ? call.call_id : call.id,
+      function: { name: call.name, arguments: typeof args === 'string' ? args : JSON.stringify(args) },
+    };
+  });
+  return response;
+}
+
 export function decodeModelResponse(protocol:string,data:Json) {
   if (!data || data.error || data.status==='failed') return failure();
-  return envelope(outputText(protocol,data),finish(protocol,data),data.usage);
+  const steps = protocol === 'messages' ? data.content : protocol === 'responses' ? data.output : data.steps;
+  return withTools(protocol, envelope(outputText(protocol,data),finish(protocol,data),data.usage), Array.isArray(steps) ? steps : undefined);
 }
 
 /** One decoder per HTTP request. Step IDs keep reasoning and function arguments out of drafts. */
@@ -147,6 +215,8 @@ export class ModelStream {
   private reason:string|null=null;
   private complete=false;
   private readonly steps = new Map<number,string>();
+  private readonly functions = new Map<number, { item: Json; args: string }>();
+  private replay?: Json[];
   constructor(private protocol:string) {}
   push(event:Json):string {
     const type=event.event_type ?? event.type;
@@ -160,6 +230,7 @@ export class ModelStream {
         const data=event.response ?? {};
         this.complete=true;
         this.reason=finish(this.protocol,{status:type.slice(9),...data});
+        this.replay = data.output;
         if (type==='response.incomplete' && this.reason==='stop') failure();
         this.usage=data.usage;
         const text=outputText(this.protocol,data);
@@ -167,6 +238,14 @@ export class ModelStream {
         if (!this.content) delta=text;
       }
     } else if (this.protocol==='messages') {
+      if (type === 'content_block_start' && event.content_block?.type === 'tool_use') {
+        this.functions.set(event.index, { item: event.content_block, args: '' });
+      }
+      if (type === 'content_block_delta' && event.delta?.type === 'input_json_delta') {
+        const call = this.functions.get(event.index);
+        if (!call) failure();
+        call.args += event.delta.partial_json;
+      }
       if (type==='message_start') this.usage=event.message?.usage;
       if (type==='content_block_start' && event.content_block?.type==='text') delta=event.content_block.text || '';
       if (type==='content_block_delta' && event.delta?.type==='text_delta') delta=event.delta.text;
@@ -177,13 +256,23 @@ export class ModelStream {
       if (type==='message_stop') this.complete=true;
     } else {
       const index=event.index ?? event.step_index ?? 0;
-      if (type==='step.start') this.steps.set(index,event.step?.type);
+      if (type==='step.start') {
+        this.steps.set(index,event.step?.type);
+        if (event.step?.type === 'function_call') this.functions.set(index, { item: event.step, args: '' });
+      }
+      const call = this.functions.get(index);
+      if (call && type === 'step.delta') {
+        if (typeof event.delta?.arguments_delta === 'string') call.args += event.delta.arguments_delta;
+        if (event.delta?.type === 'arguments' && typeof event.delta.arguments === 'string') call.args += event.delta.arguments;
+      }
+      if (call && type === 'step.stop' && event.step) call.item = event.step;
       if (type==='step.stop') this.steps.delete(index);
       if (type==='step.delta' && this.steps.get(index)==='model_output' && event.delta?.type==='text') delta=event.delta.text;
       if (type==='interaction.completed') {
         const data=event.interaction ?? event;
         this.complete=true;
         this.reason=finish(this.protocol,{status:'completed',...data});
+        this.replay = data.steps;
         this.usage=data.usage;
         if (!this.content) delta=outputText(this.protocol,data);
       }
@@ -194,7 +283,12 @@ export class ModelStream {
   }
   result() {
     if (!this.complete || !this.reason) failure();
-    return envelope(this.content,this.reason,this.usage);
+    const replay = this.replay?.length ? this.replay : Array.from(this.functions.values(), ({item, args}) => {
+      if (!args) return item;
+      const field = this.protocol === 'messages' ? 'input' : 'arguments';
+      return { ...item, [field]: JSON.parse(args) };
+    });
+    return withTools(this.protocol, envelope(this.content,this.reason,this.usage), replay);
   }
 }
 
