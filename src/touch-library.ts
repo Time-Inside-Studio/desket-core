@@ -347,14 +347,18 @@ function createTouchLibraryCore(options: TouchLibraryOptions) {
   }
 
   function batchPrompt(context: Row, targets: Row[]) {
+    const legacyBunji = manifest.runtime.adapter === 'bunji-v1';
     const sceneDescription =
       context.scope === 'edge'
-        ? '场景：桌面屏幕边缘互动。与衣装、安全帽、正背朝向无关；只按各事件描述坐下、起立或受压，不提及衣物或工地等服装关联场景。'
-        : `姿态：${context.pose}；衣装：${context.outfit}；穿着：${context.appearance?.wear}；子状态特征：${JSON.stringify(context.appearance?.traits)}；安全帽：${context.helmet ? '戴着' : '未戴'}；场景：${context.scene}`;
-    const premise =
-      manifest.runtime.adapter === 'bunji-v1'
-        ? '为示例角色桌宠生成当天可直接用于互动的候选台词，玩家喜欢后可手动加入长期本地语库。此任务不是正在发生的对话。按已交往、同居中的固定前情生成。'
-        : `为${manifest.identity.actor}生成当天可直接用于互动的候选台词，玩家喜欢后可手动加入长期本地语库。此任务不是正在发生的对话。只按角色包声明的关系前情生成。`;
+        ? legacyBunji
+          ? '场景：桌面屏幕边缘互动。与衣装、安全帽、正背朝向无关；只按各事件描述坐下、起立或受压，不提及衣物或工地等服装关联场景。'
+          : '场景：桌面屏幕边缘互动。与衣装、正背朝向无关；只按各事件描述坐下、起立或受压，不提及具体衣物或服装关联场景。'
+        : legacyBunji
+          ? `姿态：${context.pose}；衣装：${context.outfit}；穿着：${context.appearance?.wear}；子状态特征：${JSON.stringify(context.appearance?.traits)}；安全帽：${context.helmet ? '戴着' : '未戴'}；场景：${context.scene}`
+          : `姿态：${context.pose}；衣装：${context.outfit}；穿着：${context.appearance?.wear}；子状态特征：${JSON.stringify(context.appearance?.traits)}；场景：${context.scene}`;
+    const premise = legacyBunji
+      ? '为示例角色桌宠生成当天可直接用于互动的候选台词，玩家喜欢后可手动加入长期本地语库。此任务不是正在发生的对话。按已交往、同居中的固定前情生成。'
+      : `为${manifest.identity.actor}生成当天可直接用于互动的候选台词，玩家喜欢后可手动加入长期本地语库。此任务不是正在发生的对话。只按角色包声明的关系前情生成。`;
     return `${premise}\n关系：${context.relationshipLabel}；${context.relationshipInstruction}\n${relationship.sceneInstruction}\n${sceneDescription}\n生成清单：${JSON.stringify(targets.map((row) => ({ ...row, label: labels[row.part] })))}\nedge- 开头是屏幕边缘事件，不是身体部位；edge-sit 是底边下压后刚坐下；edge-lift 是被向上提起后刚站起；edge-bottom 是已经坐下又继续下压，不能重复说刚坐下；edge-top 是头顶受挤，edge-left 和 edge-right 分别是左右侧受挤。不要编造受伤或额外剧情。\n每项严格按count给出不同的一轮回应，每条尽量不超过60字，可含简短态度转折，不只留下拒绝的前半句。也允许自然答应、具体关心和主动亲近，不套每次先拒绝再妥协的模板。只写符合角色、部位或事件、关系、剧情、世界观和衣装的回应，不虚构当前未发生的即时事件。自行建议分类category=normal（日常轮换）或special（值得只说一次的特别台词）；suitable只表示角色、关系、剧情和场景是否一致，不作道德或敏感词审查。\n只输出合法JSON，不要围栏或解释：{"parts":[{"part":"部位或事件ID","lines":[{"text":"台词原文","category":"normal或special","suitable":true}]}]}。`;
   }
 

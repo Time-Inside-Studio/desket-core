@@ -172,12 +172,13 @@ export async function generateDialogue(
   ports: ModelDialoguePorts,
 ) {
   const { persona: Persona, adapter, canon: Canon, mood: Mood, touchDialogue: TouchDialogue } = ports;
+  const legacyBunji = adapter === 'bunji-v1';
   if (!config.model?.trim()) throw new Error('请先填写模型名称。');
   const touchInstruction =
     mode === 'touch-library'
       ? `\n这是后台台词库生成任务。按照用户指定的JSON格式返回候选台词；不要把JSON当作角色对白。suitable只表示角色、关系、剧情和场景是否一致，不作道德或敏感词审查。`
       : mode === 'touch'
-        ? `\n这是一次部位触摸互动。按照触摸提示中的部位、衣装、当前场景、剧情和${adapter === 'bunji-v1' ? '已交往同居的关系' : '角色包声明的关系'}回应。不要把触摸提示复述成说明，不要把回应写成旁白。`
+        ? `\n这是一次部位触摸互动。按照触摸提示中的部位、衣装、当前场景、剧情和${legacyBunji ? '已交往同居的关系' : '角色包声明的关系'}回应。不要把触摸提示复述成说明，不要把回应写成旁白。`
         : '';
   let touchPrompt = text;
   if (mode === 'touch' && touchContext?.prompt) touchPrompt = touchContext.prompt;
@@ -332,9 +333,17 @@ export async function generateDialogue(
     persona: config.persona || '', notes: config.notes || '', address: config.address || '',
     relationship: config.relationship || '', catchphrase: config.catchphrase || '',
   });
+  const sceneStateText =
+    mode === 'touch-library' && config.libraryScope === 'edge'
+      ? legacyBunji
+        ? '当前场景：桌面屏幕边缘互动。所有衣装通用，不涉及衣服、安全帽、工地或浴室；姿态由每项事件决定。'
+        : '当前场景：桌面屏幕边缘互动。所有衣装通用，不涉及具体服饰或场所；姿态由每项事件决定。'
+      : legacyBunji
+        ? `当前场景：${context.scene}；服装：${context.outfit}；姿态：${context.pose}；安全帽：${stats.settings?.helmet ? '戴着' : '已摘下'}。服装不改变角色资料中已确认的关系，也不等于其他原作分支发生。衣装、地点与实际活动分别判断：穿工作服或戴安全帽不能证明今天搬过东西或正在作业，祭典衣服也不能证明正在祭典。已记录的实际活动：${activity}。`
+        : `当前场景：${context.scene}；服装：${context.outfit}；姿态：${context.pose}。服装不改变角色资料中已确认的关系，也不等于其他原作分支发生。衣装、地点与实际活动分别判断：穿着特定服饰或身处某地点，不能单独证明刚刚发生过对应活动。已记录的实际活动：${activity}。`;
   const state = story
     ? ''
-    : `${touchInstruction}${sceneInstruction}\n用简体中文回复，${mode === 'touch-library' ? '每条台词不超过100字，批次按要求完整返回JSON' : structured && mode === 'chat' && config.inlinePresentation ? '日常聊天通常不超过100字；用户要求解释、步骤或分析时按需展开，正文只写角色台词并按约定的 JSON 格式输出' : '日常聊天通常不超过100字；用户要求解释、步骤或分析时按需展开，只返回角色台词'}。${Persona.responseInstruction}\n\n原作检索证据（带来源ID，不要输出ID或照抄控制码）：\n${mode === 'chat' ? selected.evidence : canon.evidence}\n${mode === 'touch-library' && config.libraryScope === 'edge' ? '当前场景：桌面屏幕边缘互动。所有衣装通用，不涉及衣服、安全帽、工地或浴室；姿态由每项事件决定。' : `当前场景：${context.scene}；服装：${context.outfit}；姿态：${context.pose}；安全帽：${stats.settings?.helmet ? '戴着' : '已摘下'}。服装不改变角色资料中已确认的关系，也不等于其他原作分支发生。衣装、地点与实际活动分别判断：穿工作服或戴安全帽不能证明今天搬过东西或正在作业，祭典衣服也不能证明正在祭典。已记录的实际活动：${activity}。`}\n已确认剧情：${JSON.stringify(context.story)}；成人素材开关：${context.adultMode}。\n${stats.careEnabled === false ? '养成数值影响已暂停，不根据保存的数值推断角色饥饿、疲惫或需要清洁。' : `当前状态：饱腹${Math.round(stats.hunger || 0)}，精力${Math.round(stats.energy || 0)}，洁净度${Math.round(stats.cleanliness ?? 85)}。`}`;
+    : `${touchInstruction}${sceneInstruction}\n用简体中文回复，${mode === 'touch-library' ? '每条台词不超过100字，批次按要求完整返回JSON' : structured && mode === 'chat' && config.inlinePresentation ? '日常聊天通常不超过100字；用户要求解释、步骤或分析时按需展开，正文只写角色台词并按约定的 JSON 格式输出' : '日常聊天通常不超过100字；用户要求解释、步骤或分析时按需展开，只返回角色台词'}。${Persona.responseInstruction}\n\n原作检索证据（带来源ID，不要输出ID或照抄控制码）：\n${mode === 'chat' ? selected.evidence : canon.evidence}\n${sceneStateText}\n已确认剧情：${JSON.stringify(context.story)}；成人素材开关：${context.adultMode}。\n${stats.careEnabled === false ? '养成数值影响已暂停，不根据保存的数值推断角色饥饿、疲惫或需要清洁。' : `当前状态：饱腹${Math.round(stats.hunger || 0)}，精力${Math.round(stats.energy || 0)}，洁净度${Math.round(stats.cleanliness ?? 85)}。`}`;
   const prefix = story ? [protocol, storyInstruction(story)].filter(Boolean).join('\n') : [character, preferences].filter(Boolean).join('\n');
   const system = (content: string) => ({ role: 'system', content });
   const draft = mode === 'chat' && config.unsentReply?.length

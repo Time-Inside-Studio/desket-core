@@ -1,10 +1,10 @@
 import { expect, test } from 'bun:test';
 import { createTouchLibraryCore } from '../src/touch-library';
 
-function fixture() {
+function fixture(adapter = 'layered-v1') {
   const labels = { head: '头部', 'edge-sit': '坐下' };
   return createTouchLibraryCore({
-    manifest: { runtime: { adapter: 'layered-v1' }, identity: { actor: '测试角色' } },
+    manifest: { runtime: { adapter }, identity: { actor: '测试角色' } },
     relationship: { id: 'partner', label: '伴侣', instruction: '保持亲密关系', sceneInstruction: '尊重已确认前情。' },
     art: { poses: { standing: { bodies: { work: {} } } } },
     defaultPresets: { entries: {}, substates: {} },
@@ -112,4 +112,30 @@ test('touch library selection updates rotation and one-time state', () => {
   );
   expect(candidate?.line.category).toBe('special');
   expect(candidate?.next.usedSpecial).toEqual(['s1']);
+});
+
+test('touch library batchPrompt scopes legacy helmet and worksite hints to bunji-v1', () => {
+  const baseContext = {
+    pose: 'standing',
+    outfit: 'robe',
+    scene: 'tower',
+    helmet: true,
+    appearance: { wear: '长袍', traits: {} },
+    relationshipLabel: '伙伴',
+    relationshipInstruction: '保持友好',
+  };
+  const generic = fixture('layered-v1');
+  const genericNormal = generic.batchPrompt(baseContext, [{ part: 'head', count: 1 }]);
+  const genericEdge = generic.batchPrompt({ ...baseContext, scope: 'edge' }, [{ part: 'edge-sit', count: 1 }]);
+  expect(genericNormal).not.toContain('安全帽');
+  expect(genericNormal).not.toContain('工地');
+  expect(genericEdge).not.toContain('安全帽');
+  expect(genericEdge).not.toContain('工地');
+
+  const legacy = fixture('bunji-v1');
+  const legacyNormal = legacy.batchPrompt(baseContext, [{ part: 'head', count: 1 }]);
+  const legacyEdge = legacy.batchPrompt({ ...baseContext, scope: 'edge' }, [{ part: 'edge-sit', count: 1 }]);
+  expect(legacyNormal).toContain('安全帽：');
+  expect(legacyEdge).toContain('安全帽');
+  expect(legacyEdge).toContain('工地');
 });
