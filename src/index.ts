@@ -1,4 +1,5 @@
 export * from './chat-session';
+export * as githubDistribution from './github-distribution';
 export * as storyTimeline from './story-timeline';
 export * from './group-dialogue';
 export * from './im-chat';

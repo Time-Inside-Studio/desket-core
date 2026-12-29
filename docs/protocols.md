@@ -1,5 +1,11 @@
 # Desket 宿主与表现协议
 
+## GitHub 公开文件分发
+
+共享模块 `DesketCore.githubDistribution.sources(url, options)` 接收 GitHub Raw 或 Release 附件的公开 HTTPS 地址，返回按尝试顺序排列的地址数组。默认先访问原站，再按 `proxyPrefixes` 顺序尝试代理。`prefixes` 可覆盖列表，空数组只走原站，`proxyFirst: true` 将原站置于最后。输入使用纯文件地址，认证材料和重定向参数由宿主单独管理。
+
+`download(url, attempt, options, now)` 将候选地址与本次剩余毫秒数传给宿主的 `attempt`。宿主负责中止超时的连接、限制响应大小和校验摘要或签名，验证通过后返回结果。抛出异常时继续切换来源。默认单次预算 3 秒，总预算 15 秒，宿主可按文件大小调整。`signal` 用于取消整个任务，`now` 可传入单调毫秒时钟。
+
 ## 运行边界
 
 Core 维护业务语义和可复现的状态变更。Host 管理执行环境、异步任务和消息路由。Platform Adapter 对接系统与存储。Player 持有播放时钟、素材与渲染状态。桌面端使用进程间消息，Pocket 可以在同进程内传递同样的数据结构。

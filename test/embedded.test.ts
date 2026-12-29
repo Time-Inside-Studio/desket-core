@@ -23,12 +23,15 @@ test('the portable entry runs in a bare QuickJS context with a native playback s
       });
       send({ kind: 'describe', payload: ir });
       send({ kind: 'plan', payload: DesketCore.compilePresentationPlan(2, { sleeping: false, energy: 100 }) });
+      const url = 'https://raw.githubusercontent.com/example/repo/main/registry.json';
+      const sources = DesketCore.githubDistribution.sources(url);
       [session.updatedAt, parseRpcPacket({id: 1, result: true}).result, messages[0].generation,
        messages.length, messages[1].payload.assets[0], messages[2].payload.baseSeq,
-       typeof DesketCore.evaluateFrame, typeof process, typeof Bun];
+       typeof DesketCore.evaluateFrame, typeof process, typeof Bun,
+       sources[0] === url && sources[1] === DesketCore.githubDistribution.proxyPrefixes[0] + url];
     `, 'desket-core.js', { type: 'global' }));
     try {
-      expect(context.dump(result)).toEqual([23, true, 'abc', 3, 'coat', 2, 'undefined', 'undefined', 'undefined']);
+      expect(context.dump(result)).toEqual([23, true, 'abc', 3, 'coat', 2, 'undefined', 'undefined', 'undefined', true]);
     } finally {
       result.dispose();
     }
