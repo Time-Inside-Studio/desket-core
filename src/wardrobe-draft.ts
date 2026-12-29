@@ -75,7 +75,7 @@ export function createWardrobeDraft({
     changed();
     return view();
   }
-  function edit(patch: Patch) {
+  function edit(patch: Patch, preview?: { pose: string; fixed: boolean }) {
     if (!draft || disposed) throw Error('衣柜尚未打开');
     if (
       !patch ||
@@ -84,6 +84,7 @@ export function createWardrobeDraft({
       Object.keys(patch).some((key) => !fields.has(key))
     )
       throw Error('搭配选项无效');
+    if (preview && (typeof preview.pose !== 'string' || !preview.pose)) throw Error('预览姿态无效');
     const next = copy(patch),
       previous = draft.patch.outfitSubstates;
     if (next.outfitSubstates && previous)
@@ -94,6 +95,10 @@ export function createWardrobeDraft({
         ]),
       );
     draft.patch = { ...draft.patch, ...next };
+    if (preview) {
+      draft.previewPose = preview.pose;
+      draft.fixPose = preview.fixed;
+    }
     draft.patchDirty = true;
     draft.dirty = true;
     draft.revision++;
