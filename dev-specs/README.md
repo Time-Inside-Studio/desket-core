@@ -9,7 +9,7 @@
 | `desket-core` | 跨端共享核心库与本规范维护仓 | `dev-specs/` |
 | `desket` | Windows / macOS 桌面客户端 | `desket-core/dev-specs/` |
 | `desket-pocket-android` | Android 原生客户端 | `desket-core/dev-specs/` |
-| `desket-pocket-apple`（本地工作区 `desket-pocket-ios`） | Apple 平台原生客户端（iPhone / iPad） | `desket-core/dev-specs/` |
+| `desket-pocket-apple` | Apple 平台原生客户端（iPhone / iPad） | `desket-core/dev-specs/` |
 
 ## 规范文档目录
 

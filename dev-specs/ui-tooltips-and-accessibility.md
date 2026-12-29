@@ -40,7 +40,7 @@
 | --- | --- | --- | --- | --- |
 | **PC (`desket`)** | `Tooltip` + `InfoTip`（新建于 `src/renderer/shared/ui/tooltip.tsx`） | `radix-ui` 的 `Tooltip`（纯悬停/聚焦提示，不再额外叠加点击 Popover） | 鼠标悬停（延迟 200–300ms）、键盘 `Tab` 聚焦触发，`Esc` 关闭 | 按钮具备 `aria-label`（如「查看“逐字显示回复”说明」），可见焦点环；尊重 `prefers-reduced-motion` |
 | **Android (`desket-pocket-android`)** | `InfoTip` + `TooltipIconButton`（新建于 `PocketDesign.kt` 或独立 `PocketTooltips.kt`） | Material 3 `TooltipBox` + `PlainTooltip` / `RichTooltip` + `rememberTooltipState(isPersistent = true)` | **InfoTip**：点击直接弹出（触屏首要交互），同时支持长按与鼠标/触控笔悬停；点击外部或返回键关闭 | 触控区域 ≥ `48dp × 48dp`（图标视觉 `18–20dp`）；`contentDescription` 写明「查看<概念名>说明」 |
-| **Apple (`desket-pocket-ios`)** | `InfoTip` + `TooltipIconButton`（新建共享视图） | **InfoTip**：`Button` + `.popover` + `.presentationCompactAdaptation(.popover)`（iPhone 上亦以气泡呈现而非全屏 Sheet），同时附 `.help(...)` 兼顾 iPadOS 指针/键盘悬停 | **InfoTip**：轻点弹出说明气泡，点击空白处关闭；外接触控板/键盘悬停显示 `.help` | 触控区域 ≥ `44pt × 44pt`；设置 `.accessibilityLabel("查看<概念名>说明")` 与 `.accessibilityHint` |
+| **Apple (`desket-pocket-apple`)** | `InfoTip` + `TooltipIconButton`（新建共享视图） | **InfoTip**：`Button` + `.popover` + `.presentationCompactAdaptation(.popover)`（iPhone 上亦以气泡呈现而非全屏 Sheet），同时附 `.help(...)` 兼顾 iPadOS 指针/键盘悬停 | **InfoTip**：轻点弹出说明气泡，点击空白处关闭；外接触控板/键盘悬停显示 `.help` | 触控区域 ≥ `44pt × 44pt`；设置 `.accessibilityLabel("查看<概念名>说明")` 与 `.accessibilityHint` |
 
 ---
 
@@ -63,7 +63,7 @@
 | --- | --- | --- |
 | **PC (`desket`)** | 所有 `Button size="icon"` / 图标型 `<button>` 均由共享 `Tooltip` 包裹（或内置 `tooltip` 属性的 `IconButton`），禁用仅依赖原生浏览器 `title` 属性的慢延迟提示 | 鼠标悬停 250ms 后立即展示主题一致的 Tooltip；键盘聚焦时同步显示；打开关联 Popover/Menu 时自动隐藏 Tooltip，避免遮挡 |
 | **Android (`desket-pocket-android`)** | 所有 `IconButton` / `FilledIconButton` / `FilledTonalIconButton` 统一通过 `TooltipIconButton` 封装（基于 Material 3 `TooltipBox` + `PlainTooltip`） | 长按或外接鼠标/触控笔悬停时显示 `PlainTooltip`；常规点击保持即时触发主操作，不阻塞点击 |
-| **Apple (`desket-pocket-ios`)** | 所有 `.labelStyle(.iconOnly)` 按钮与纯 `Image(systemName:)` 按钮统一设置 `.help(title)` 与 `.accessibilityLabel(title)`；自定义工具栏/悬浮图标按钮确保最小 `44×44pt` 点击区 | 系统导航栏 `ToolbarItem` 自动支持长按显示放大提示（Large Content Viewer）与指针悬停 `.help`；非系统导航栏的自绘图标按钮须补充 `.accessibilityShowsLargeContentViewer` 与 `.help`，保证触屏与指针端均有清晰提示 |
+| **Apple (`desket-pocket-apple`)** | 所有 `.labelStyle(.iconOnly)` 按钮与纯 `Image(systemName:)` 按钮统一设置 `.help(title)` 与 `.accessibilityLabel(title)`；自定义工具栏/悬浮图标按钮确保最小 `44×44pt` 点击区 | 系统导航栏 `ToolbarItem` 自动支持长按显示放大提示（Large Content Viewer）与指针悬停 `.help`；非系统导航栏的自绘图标按钮须补充 `.accessibilityShowsLargeContentViewer` 与 `.help`，保证触屏与指针端均有清晰提示 |
 
 ---
 
@@ -96,7 +96,7 @@
   - 在线聊天服务（服务地址、访问密钥、逐字显示）、对话辅助（输入补全隐私提示）、主动关心（用量与免打扰）
   - 会话记忆范围（顺延 / 独立 / 互通）、背景资料（世界书与字数上限）、来源验证（作者指纹与签名状态）、设备同步（自动发现 / 手动地址 / 同步内容）
 
-### 3.3 Apple 端（`desket-pocket-ios`）
+### 3.3 Apple 端（`desket-pocket-apple`）
 - **组件基建**：封装 `InfoTip`（`.popover` + `.presentationCompactAdaptation(.popover)` + `.help`）与 `TooltipIconButton`（`.help` + `.accessibilityLabel` + `.accessibilityShowsLargeContentViewer` + 44×44pt 触控区）。
 - **首批 21 处纯图标按钮全部接入标准封装并修复缺陷**：
   - 修复 `BoundCodeScannerSheet.swift:452` 降级页关闭按钮缺失 `.accessibilityLabel("关闭扫码")` 的问题。
