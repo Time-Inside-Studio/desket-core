@@ -106,7 +106,7 @@
 - **资源存放**：同步所需官方文字标为 Android `VectorDrawable`（或高清 PNG）至 `app/src/main/res/drawable/`，文字标通过 Compose `Icon` / `tint` 或深浅色资源自动适配明暗主题；README 展示图存放于仓库 `docs/assets/logo/`。
 - **关于页与欢迎页**：关于页主标使用圆角底框 B1 图标（`desket_icon`）搭配官方转曲 `Desket Pocket` 文字标，副标题为 `Time Inside Studio`；欢迎页保留 B1 图标并展示官方 `Desket Pocket` 文字标，保证可访问描述完整。
 
-### 4.4 Apple 移动端（`desket-pocket-ios`）
+### 4.4 Apple 移动端（`desket-pocket-apple`）
 
 - **资源存放**：在 `Assets.xcassets` 中以支持 `Any / Dark` 外观的矢量 `.imageset`（`preserves-vector-representation: true`）管理官方 `Desket Pocket` 文字标；README 展示图存放于仓库 `docs/assets/logo/`。
 - **关于页与欢迎页**：关于页与欢迎页使用 B1 圆角图标搭配 `Image("desket_pocket_wordmark")`（带 `.accessibilityLabel("Desket Pocket")`），在亮色、暗色和不同字号下均清晰无锯齿。
