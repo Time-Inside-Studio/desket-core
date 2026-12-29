@@ -3,6 +3,8 @@ import { normalize } from './chat-input';
 import { matchingPlan, sceneCue, type DialogueBeat, type SceneCapabilities } from './dialogue-plan';
 import type { SessionHost, SessionRecord } from './chat-session';
 import type { RuntimeSignal, SessionPort, StoredMessage } from './platform-adapter';
+import type { DiagnosticPort } from './diagnostics';
+import { diagnosticError } from './diagnostics';
 
 type Fields = Record<string, unknown>;
 type History = { role: string; content: string }[];
@@ -58,6 +60,7 @@ export interface DialogueRequest {
 
 export interface DialoguePorts extends SessionHost {
   signal: RuntimeSignal;
+  diagnostics?: DiagnosticPort;
   current(): boolean;
   sessions(): Pick<SessionPort, 'active' | 'append'>;
   history(): History;
@@ -132,7 +135,13 @@ export async function runDialogue(input: Input, options: DialogueOptions, ports:
   const { channel, externalShared, scene } = options;
   const cancelled = () => signal.aborted || !ports.current();
   const cancellation = { error: '已取消这次对话。' };
-  if (cancelled()) return cancellation;
+  const diagnostics = ports.diagnostics;
+  const note = (event: Parameters<DiagnosticPort['event']>[0]) => { try { diagnostics?.event(event); } catch {} };
+  if (cancelled()) {
+    note({ module: 'dialogue', code: 'dialogue.turn.cancelled', category: 'recovery', status: 'cancelled', details: { reason: 'stale-before-start' } });
+    return cancellation;
+  }
+  note({ module: 'dialogue', code: 'dialogue.turn.started', category: 'action', level: 'info', status: 'started', details: { channel, externalShared: !!externalShared, hasMedia: !!options.hasMedia } });
   const store = externalShared ? null : ports.sessions();
   const session = store?.active();
   const turnId = options.accepted?.turnId || ports.newId();
@@ -148,6 +157,7 @@ export async function runDialogue(input: Input, options: DialogueOptions, ports:
     ports.pending(pending);
     const contextStarted = ports.now();
     const config = ports.config(input);
+    note({ module: 'dialogue', code: 'dialogue.context.started', category: 'business', level: 'debug', status: 'started', details: { hasSession: !!session, memoryPolicy: session?.memoryPolicy || 'none' } });
     config.contextStarted = contextStarted;
     const localMemory = session && !options.story && !options.hasMedia && !input.structured && session.memoryPolicy !== 'isolated'
       ? ports.localMemory?.(user, session) : undefined;
@@ -164,6 +174,7 @@ export async function runDialogue(input: Input, options: DialogueOptions, ports:
     if (cancelled() || (store && store.active().id !== session?.id)) return cancel();
     config.memories = memoryRows;
     if (archive) config.archive = archive;
+    note({ module: 'dialogue', code: 'dialogue.context.ready', category: 'business', level: 'debug', status: 'succeeded', details: { memoryCount: Array.isArray(memoryRows) ? memoryRows.length : 0, localMemory: !!localMemory, localOnly: !!prepared.localOnly } });
     let { notice, localOnly } = prepared;
     if (localMemory) {
       localOnly = true;
@@ -265,6 +276,7 @@ export async function runDialogue(input: Input, options: DialogueOptions, ports:
       catch (error) { throw Error('聊天记录写入失败，请检查磁盘空间和资料目录权限。', { cause: error }); }
       committed = true;
       localMemory?.commit();
+      note({ module: 'dialogue', code: 'dialogue.persist.succeeded', category: 'state', level: 'debug', status: 'succeeded', details: { session: !!session, assistantCount: assistants.length } });
     }
     const event = {
       canon, appearance: fallback ? null : turn?.appearanceEvent, followup: plan?.continuation === 'continue', continuation: plan?.continuation,
@@ -277,16 +289,21 @@ export async function runDialogue(input: Input, options: DialogueOptions, ports:
       try { ports.remember?.(user, assistant, fallback ? null : turn?.plan, !options.hasMedia && !fallback, session); }
       catch { ports.memoryFailed?.(); }
     }
+    note({ module: 'dialogue', code: 'dialogue.turn.succeeded', category: 'action', level: 'info', status: 'succeeded', details: { committed, localOnly: !!localOnly, assistantCount: assistants.length } });
     return { ok: true, canon, text: content, spokenText, id: assistant.id, notice, localOnly,
       ...(channel === 'qq' && parts.length > 1 ? { replies: assistants.map(row => row.spokenText) } : {}) };
   } catch (error) {
     ports.discard?.();
-    if (cancelled()) return cancellation;
+    if (cancelled()) {
+      note({ module: 'dialogue', code: 'dialogue.turn.cancelled', category: 'recovery', level: 'info', status: 'cancelled', details: { reason: 'signal-or-session-changed' } });
+      return cancellation;
+    }
     if (committed) return { error: '对话已保存，展示时发生错误。', committed: true };
     if (pending.draft && !options.accepted) ports.interrupted?.(user, { id: ports.newId(), role: 'assistant', text: '[回复中断，未保存为成功对话]\n' + pending.draft,
       incomplete: true, time: ports.now(), channel });
     const canon = { version: options.canonVersion, status: 'fallback', reason: 'provider-error', sourceIds: [], kind: 'adaptation' };
     ports.fallback?.(canon);
+    note({ module: 'dialogue', code: 'dialogue.turn.failed', category: 'error', level: 'error', status: 'failed', details: { committed, fallback: true }, error: diagnosticError(error) });
     return { error: (error as Error)?.message || '暂时无法回复。', fallback: true, canon };
   } finally {
     streaming = false;
