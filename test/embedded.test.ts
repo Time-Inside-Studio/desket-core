@@ -10,6 +10,7 @@ test('the portable entry runs in a bare QuickJS context with a native playback s
   const context = engine.newContext();
   try {
     const source = await build.outputs[0].text();
+    expect(source).not.toMatch(/\b(?:import|require)\s*\(/);
     const result = context.unwrapResult(context.evalCode(`${source}
       const { createSessionRules, createPresentationStream, parseRpcPacket } = DesketCore;
       const session = createSessionRules({ now: () => 23, newId: () => 'abc' }).create(1);
