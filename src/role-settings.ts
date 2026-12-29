@@ -27,7 +27,7 @@ function fields(value: unknown): Record<string, unknown> {
   return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {};
 }
 
-function createRoleSettings({appearance,art,expressions,reset,adapter}: {appearance: Appearance; art: Art; expressions: Record<string, unknown>; reset?: boolean; adapter: string}) {
+function createRoleSettings({appearance,art,expressions,reset}: {appearance: Appearance; art: Art; expressions: Record<string, unknown>; reset?: boolean}) {
   const clamp=(value: unknown,low: number,high: number)=>Math.min(high,Math.max(low,Number(value)||0));
   function defaultSettings(): RoleSettings {return { height: 390, cursorScale:100, outfit: appearance.defaults.outfit, pose: appearance.defaults.pose, mode: 'original', outfitSubstates:{},expression:'auto',expressionEyes:'',expressionMouth:'',expressionBlush:false,
     helmet: appearance.defaults.headwear==='helmet', headwear:appearance.defaults.headwear||'none', waist:appearance.defaults.waist||'none', shoes:false, adultMode: false, adultAuto: false, alwaysOnTop: true, walking: false, autoSleep: true, sleepStart: 0, sleepEnd: 7,
@@ -85,7 +85,7 @@ function createRoleSettings({appearance,art,expressions,reset,adapter}: {appeara
     return settings;
   }
   function startSession<State extends {settings: RoleSettings}>(state: State): State {
-    if(reset===true||reset!==false&&adapter==='bunji-v1'){
+    if(reset===true){
       const outfitSubstates=Object.fromEntries(Object.keys(appearance.outfitNames).map(outfit=>[outfit,Object.fromEntries(Object.entries(art.poses).filter(([,info])=>info.bodies[outfit]).map(([pose])=>[pose,'original']))]));
       state.settings=validateSettings({outfit:appearance.defaults.outfit,mode:'original',outfitSubstates,expression:'auto'},state.settings);
     }

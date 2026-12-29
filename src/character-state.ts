@@ -426,9 +426,7 @@ export function createCharacterState({
     }
     context(edits: Fields) {
       const wardrobeOutfits =
-        this.surface === 'desktop' && pack.manifest?.characterId === wardrobe.characterId
-          ? wardrobe.outfits(rules)
-          : undefined;
+        this.surface === 'desktop' ? wardrobe.outfits(rules) : undefined;
       if (this.settings.sceneAutoBody === false)
         return {
           ...actorIdentity,
@@ -1394,7 +1392,7 @@ export function createCharacterState({
     SceneSession: CharacterSession,
     decode,
     instruction:
-      rules && pack.manifest?.runtime?.adapter !== 'bunji-v1'
+      rules
         ? instructions
             .replace(
               'work工作服、casual私服、shirt衬衫',

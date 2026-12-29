@@ -1,6 +1,5 @@
 export type WardrobeSelection = { kind: 'outfit'; outfit: string; name: string } | { kind: 'unknown' | 'multiple' };
 type Names = Record<string, string>;
-const characterId = 'example-work.bunji';
 const aliases: Record<string, string[]> = {
   work: ['工服', '工作衣'],
   casual: ['便服', '休闲服', '休闲装'],
@@ -71,4 +70,4 @@ function insertionFor(prefix: string) {
       ? '，换上'
       : '换上';
 }
-export { characterId, outfits, mentions, interpret, matchesOption, insertionFor };
+export { outfits, mentions, interpret, matchesOption, insertionFor };

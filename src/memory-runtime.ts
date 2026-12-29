@@ -473,25 +473,27 @@ export function recordChatWithOverflow(
 
   for (const row of toPending) {
     const ctx = attachableContext(data, row, options.contextTarget);
-    data.pending.push({
+    const pending = {
       id: row.id,
       text: row.text,
       time: row.time,
       ...(row.origin ? { origin: row.origin } : {}),
-      ...(ctx ?? {}),
-    });
+    };
+    if (ctx) Object.assign(pending, ctx);
+    data.pending.push(pending);
   }
   if (toRef.length) {
     if (!data.pendingRefs) data.pendingRefs = [];
     for (const row of toRef) {
       const ctx = attachableContext(data, row, options.contextTarget);
-      data.pendingRefs.push({
+      const pendingRef = {
         origin: row.origin!,
         id: row.id,
         time: row.time,
         ...(options.consentTarget ? { consent: options.consentTarget } : {}),
-        ...(ctx ?? {}),
-      });
+      };
+      if (ctx) Object.assign(pendingRef, ctx);
+      data.pendingRefs.push(pendingRef);
     }
   }
   return {

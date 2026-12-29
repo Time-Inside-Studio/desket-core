@@ -45,7 +45,7 @@ test('collection queries keep personal entries inside the same timeline and spoi
  const {base}=model.packageBase('sample.series','样例作品',document);
  const snapshot={base,workspace:model.empty(base),member:true,revision:'1'};
  const entry={id:'place',title:'约定',content:'灯塔相见',keywords:['灯塔'],always:false,enabled:true,priority:0,timeline:{from:2,until:4}};
- const personal={format:'bunji-worldbook',version:1,enabled:true,budget:2400,characterId:'sample',entries:[entry]};
+ const personal={format:'character-worldbook',version:1,enabled:true,budget:2400,characterId:'sample',entries:[entry]};
  for(const order of [1,4]) expect(model.select(snapshot,personal,'灯塔',false,order).text).not.toContain('灯塔相见');
  expect(model.select(snapshot,personal,'灯塔',false,2).text).toContain('灯塔相见');
 });

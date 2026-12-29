@@ -27,8 +27,6 @@ export * as proactive from './proactive-runtime';
 export * as realityContext from './reality-context';
 export * as reminders from './reminders-runtime';
 export * as canon from './canon-factory';
-export * as canonFacts from './canon-facts';
-export * as canonWorldview from './canon-worldview';
 export * as genericCanon from './generic-canon';
 export * as genericFacts from './generic-facts';
 export * as personaStyle from './persona-style';

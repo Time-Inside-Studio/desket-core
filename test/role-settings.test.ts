@@ -27,14 +27,14 @@ test('validates settings, preserves valid substates and resets incompatible valu
 });
 
 test('session reset follows adapter and explicit reset policy',()=>{
-  const resetService=createRoleSettings({appearance,art,expressions,adapter:'bunji-v1'});
+  const resetService=createRoleSettings({appearance,art,expressions,reset:true});
   const settings=resetService.validateSettings({outfit:'casual',pose:'sitting',expression:'happy'});
   const state={settings};
   expect(resetService.startSession(state)).toBe(state);
   expect(state.settings.outfit).toBe('work');
   expect(state.settings.expression).toBe('auto');
   expect(state.settings.outfitSubstates.casual).toEqual({standing:'original',sitting:'original'});
-  const keepService=createRoleSettings({appearance,art,expressions,adapter:'bunji-v1',reset:false});
+  const keepService=createRoleSettings({appearance,art,expressions,reset:false});
   const kept={settings};
   expect(keepService.startSession(kept).settings).toBe(settings);
 });

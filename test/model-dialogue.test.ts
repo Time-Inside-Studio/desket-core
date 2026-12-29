@@ -60,21 +60,3 @@ test('layered-v1 edge touch-library prompt omits legacy bunji state hints', asyn
     expect(prompt).not.toContain(term);
   }
 });
-
-test('bunji-v1 chat prompt keeps legacy state hints', async () => {
-  const prompt = await captureSystemPrompt('bunji-v1', {
-    stats: { settings: { outfit: 'work', pose: 'standing', helmet: true }, careEnabled: false },
-  });
-  expect(prompt).toContain('安全帽：戴着');
-  expect(prompt).toContain('工作服');
-  expect(prompt).toContain('祭典');
-});
-
-test('bunji-v1 edge touch-library prompt keeps legacy state hints', async () => {
-  const prompt = await captureSystemPrompt('bunji-v1', {
-    mode: 'touch-library',
-    config: { model: 'test-model', libraryScope: 'edge' },
-  });
-  expect(prompt).toContain('安全帽');
-  expect(prompt).toContain('工地');
-});

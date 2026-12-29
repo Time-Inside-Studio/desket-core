@@ -1,4 +1,4 @@
-const FORMAT='bunji-worldbook',VERSION=1,MAX_BYTES=1024*1024,MAX_ENTRIES=200;
+const FORMAT='character-worldbook',VERSION=1,MAX_BYTES=1024*1024,MAX_ENTRIES=200;
 const FILE='worldbook.json';
 type Timeline={from?: number; until?: number; spoiler?: boolean};
 type Entry={id: string; title: string; content: string; keywords: string[]; enabled: boolean; always: boolean; priority: number; timeline?: Timeline};

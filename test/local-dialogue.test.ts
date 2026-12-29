@@ -20,8 +20,8 @@ function fixture(adapter: string) {
   return { lines, pack, interaction, canon, composition, state };
 }
 
-for (const adapter of ['bunji-v1', 'layered-v1']) test(`${adapter} snapshots, rotates and isolates dialogue data`, () => {
-  const sample = fixture(adapter);
+test('layered-v1 snapshots, rotates and isolates dialogue data', () => {
+  const sample = fixture('layered-v1');
   const dialogue = createDialogue(sample);
   sample.lines[0].text = 'changed';
   const state = sample.state();
@@ -30,7 +30,7 @@ for (const adapter of ['bunji-v1', 'layered-v1']) test(`${adapter} snapshots, ro
   const bank = dialogue.partBank(sample.state(), 'head');
   (bank.lines[0] as { text: string }).text = 'changed bank';
   expect(dialogue.part(sample.state(), 'head').text).toBe('first');
-  expect(dialogue.sceneFor(sample.state())).toBe(adapter === 'bunji-v1' ? 'home' : 'garden');
+  expect(dialogue.sceneFor(sample.state())).toBe('garden');
 });
 
 test('generic service requires an explicit interaction and validates parts', () => {

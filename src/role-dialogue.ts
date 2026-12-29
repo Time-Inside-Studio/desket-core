@@ -12,7 +12,6 @@ export interface RoleDialogueOptions {
   manifest: LocalOptions['pack']['manifest'] & TouchOptions['pack']['manifest'] & Record<string, unknown>;
   platform: Pick<RuntimePlatform, 'readResource'>;
   hash(value: string): string;
-  legacyStyle?(): boolean;
   boundaries: MoodServices['boundaries'];
   composition?: LocalOptions['composition'];
   interaction?: LocalOptions['interaction'] & TouchOptions['interaction'];
@@ -22,7 +21,6 @@ export function createRoleDialogue({
   manifest,
   platform,
   hash,
-  legacyStyle,
   boundaries,
   composition: suppliedComposition,
   interaction: suppliedInteraction,
@@ -38,7 +36,7 @@ export function createRoleDialogue({
     suppliedComposition ??
     createAppearanceSelection(pack.read('appearanceRules') as Parameters<typeof createAppearanceSelection>[0]);
   const interaction = suppliedInteraction ?? createInteractionRegions(pack.read('interactionRules'));
-  const canon = createCanon({ pack, hash, legacyStyle });
+  const canon = createCanon({ pack, hash });
   const mood = createMood({ pack, canon, boundaries });
   const touchDialogue = createTouchDialogue({ pack, interaction });
   const dialogue = createDialogue({ pack, canon, composition, interaction });

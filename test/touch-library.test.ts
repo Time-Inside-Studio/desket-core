@@ -114,7 +114,7 @@ test('touch library selection updates rotation and one-time state', () => {
   expect(candidate?.next.usedSpecial).toEqual(['s1']);
 });
 
-test('touch library batchPrompt scopes legacy helmet and worksite hints to bunji-v1', () => {
+test('touch library batchPrompt uses generic appearance and edge wording', () => {
   const baseContext = {
     pose: 'standing',
     outfit: 'robe',
@@ -132,10 +132,4 @@ test('touch library batchPrompt scopes legacy helmet and worksite hints to bunji
   expect(genericEdge).not.toContain('安全帽');
   expect(genericEdge).not.toContain('工地');
 
-  const legacy = fixture('bunji-v1');
-  const legacyNormal = legacy.batchPrompt(baseContext, [{ part: 'head', count: 1 }]);
-  const legacyEdge = legacy.batchPrompt({ ...baseContext, scope: 'edge' }, [{ part: 'edge-sit', count: 1 }]);
-  expect(legacyNormal).toContain('安全帽：');
-  expect(legacyEdge).toContain('安全帽');
-  expect(legacyEdge).toContain('工地');
 });
