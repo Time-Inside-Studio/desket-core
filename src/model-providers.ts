@@ -14,6 +14,12 @@ export const modelProviders = [
 export const modelProtocols = {
   chat: 'Chat Completions', responses: 'OpenAI Responses', messages: 'Claude Messages', interactions: 'Gemini Interactions',
 };
+const effortLevels = ['minimal', 'low', 'medium', 'high', 'xhigh'] as const;
+export type ReasoningEffort = 'none' | typeof effortLevels[number] | 'max';
+export function reasoningLevels(protocol: unknown): readonly ReasoningEffort[] {
+  if (protocol === 'responses') return ['none', ...effortLevels, 'max'];
+  return protocol === 'interactions' ? effortLevels : [];
+}
 export function outputMode(provider: unknown, base: unknown) {
   if (provider === 'messages' || provider === 'interactions') return 'schema';
   const host = /^https:\/\/([^/:?#]+)/i.exec(String(base))?.[1].toLowerCase();

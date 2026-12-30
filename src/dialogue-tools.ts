@@ -28,6 +28,7 @@ export type ChatBody = {
   model: string;
   temperature: number;
   sampling?: import('./model-wire').ModelSampling;
+  reasoningEffort?: import('./model-providers').ReasoningEffort;
   max_tokens: number;
   messages: {
     role: string;
