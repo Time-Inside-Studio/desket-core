@@ -617,3 +617,42 @@ test('MEM-06: evaluateMemoryExtraction validates contextRefs, blocks assistant a
   expect(badDate.kind).toBe('invalid-all');
   expect(badDate.failedSources).toEqual([{ sourceId: 'u1', reason: 'invalid-event' }]);
 });
+
+test('Interactions preserves the initial model output without exposing thought steps', () => {
+  const stream = new ModelStream('interactions');
+  const start = (index: number, type: string, text: string) => stream.push({
+    event_type: 'step.start', index, step: { type, content: [{type:'text', text}] },
+  });
+  expect(start(0, 'thought', 'hidden')).toBe('');
+  expect(start(1, 'model_output', 'first')).toBe('first');
+  expect(stream.push({event_type:'step.delta', index:1, delta:{type:'text', text:' second'}})).toBe(' second');
+  stream.push({event_type:'interaction.completed', interaction:{status:'completed'}});
+  expect(stream.result().choices[0].message.content).toBe('first second');
+});
+
+test('Interactions reports thought-only exhaustion as length for both JSON and SSE', () => {
+  const interaction = { status:'incomplete', usage:{total_input_tokens:16,total_thought_tokens:8,total_output_tokens:0,total_tokens:24} };
+  const stream = new ModelStream('interactions');
+  stream.push({event_type:'interaction.completed', interaction});
+  for (const result of [decodeModelResponse('interactions', interaction), stream.result()]) {
+    expect(result.choices[0]).toEqual({finish_reason:'length', message:{content:''}});
+    expect(result.usage).toMatchObject({completion_tokens:0,completion_tokens_details:{reasoning_tokens:8}});
+  }
+  expect(decodeModelResponse('interactions', {...interaction, incomplete_details:{reason:'content_filter'}}).choices[0].finish_reason).toBe('content_filter');
+});
+
+test('reasoning effort is opt-in and maps only to supported wire fields', () => {
+  const body = {model:'demo', messages, max_tokens:4096, temperature:0.8, reasoningEffort:'low'};
+  const responses = encodeModelRequest('responses',body,true,'https://gateway.example.test');
+  expect(responses).toMatchObject({reasoning:{effort:'low'},max_output_tokens:4096});
+  expect(responses.temperature).toBeUndefined();
+  expect(encodeModelRequest('interactions',body,false).generation_config).toEqual({max_output_tokens:4096,thinking_level:'low'});
+  for (const protocol of ['chat','responses','interactions','messages']) {
+    const automatic = encodeModelRequest(protocol,{messages,model:'demo'},false);
+    expect(automatic.reasoning).toBeUndefined();
+    expect(automatic.generation_config?.thinking_level).toBeUndefined();
+    expect(encodeModelRequest(protocol,body,true).reasoningEffort).toBeUndefined();
+  }
+  expect(encodeModelRequest('interactions',{...body,reasoningEffort:'max'},true).generation_config.thinking_level).toBeUndefined();
+  expect(encodeModelRequest('responses',{...body,reasoningEffort:'none'},false).reasoning).toEqual({effort:'none'});
+});

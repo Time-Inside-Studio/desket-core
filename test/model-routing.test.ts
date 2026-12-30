@@ -14,6 +14,9 @@ test('routing applies vision, retry and streaming limits', () => {
   };
   expect(candidates(primary, routing, true)).toHaveLength(1);
   const choices = candidates(primary, routing, false);
+  const reasoningBody = { model: 'first', max_tokens: 80, reasoningEffort: 'high' };
+  expect(attemptOptions(reasoningBody, choices[0], 0, 2, 10000, routing).body).toEqual(reasoningBody);
+  expect(attemptOptions(reasoningBody, choices[1], 1, 2, 4000, routing).body).not.toHaveProperty('reasoningEffort');
   expect(choices.map((row) => row.model)).toEqual(['first', 'second']);
   expect(attemptOptions({ model: 'first', max_tokens: 80 }, choices[0], 0, 2, 10000, routing)).toEqual({
     body: { model: 'first', max_tokens: 80 },
