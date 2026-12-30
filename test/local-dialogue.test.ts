@@ -26,6 +26,7 @@ test('layered-v1 snapshots, rotates and isolates dialogue data', () => {
   sample.lines[0].text = 'changed';
   const state = sample.state();
   expect(dialogue.action(state, 'hello').text).toBe('first');
+  state.dialogueCursor['action:hello'] = 0;
   expect(dialogue.action(state, 'hello').text).toBe('second');
   const bank = dialogue.partBank(sample.state(), 'head');
   (bank.lines[0] as { text: string }).text = 'changed bank';

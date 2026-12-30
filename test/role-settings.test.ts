@@ -37,4 +37,6 @@ test('session reset follows adapter and explicit reset policy',()=>{
   const keepService=createRoleSettings({appearance,art,expressions,reset:false});
   const kept={settings};
   expect(keepService.startSession(kept).settings).toBe(settings);
+  const legacy = { settings: { ...settings, adultAuto: true } };
+  expect(keepService.startSession(legacy).settings).toEqual({ ...settings, adultAuto: false });
 });
