@@ -5,7 +5,7 @@ import * as Content from './model-content';
 import { select } from './worldbook';
 import { outputBudget } from './generation-limits';
 import { instruction } from './chat-input';
-import { type inlineProtocolInstruction, inlineAppearanceHint, finalizePacket, HEAD_START } from './dialogue-packet';
+import { inlineProtocolInstruction, inlineAppearanceHint, finalizePacket, HEAD_START, PacketStreamParser } from './dialogue-packet';
 import { outputMode } from './model-providers';
 import { validateModelSampling } from './model-wire';
 import { planInstruction } from './dialogue-plan';
@@ -64,6 +64,7 @@ export interface ModelDialogueInput {
     model: string;
     reasoningEffort?: import('./model-providers').ReasoningEffort;
     frontendRouting?: { streaming?: boolean };
+    inlineFormat?: 'packet' | 'json';
     inlineAppearanceContext?: Instructions['appearanceContext'];
     maxOutputTokens?: number;
     allowSkip?: boolean;
@@ -231,7 +232,8 @@ export async function generateDialogue(
   }
   const inline = structured && mode === 'chat' && config.inlinePresentation;
   const output = outputMode(config.provider,config.baseUrl);
-  const json = inline ? structuredDialogue(output, Mood.table() || [], !!config.inlineAppearanceContext, config.sceneMarks || [], !!config.appearanceInstruction, config.sceneChoices || [], config.sceneActions || []) : null;
+  const usePacket = inline && config.inlineFormat === 'packet' && config.provider === 'chat';
+  const json = inline && !usePacket ? structuredDialogue(output, Mood.table() || [], !!config.inlineAppearanceContext, config.sceneMarks || [], !!config.appearanceInstruction, config.sceneChoices || [], config.sceneActions || []) : null;
   const protocol = json?.instruction ?? '';
   const summary = canon.summary || '';
   const character = story
@@ -338,7 +340,7 @@ export async function generateDialogue(
       : `当前场景：${context.scene}；服装：${context.outfit}；姿态：${context.pose}。服装不改变角色资料中已确认的关系，也不等于其他原作分支发生。衣装、地点与实际活动分别判断：穿着特定服饰或身处某地点，不能单独证明刚刚发生过对应活动。已记录的实际活动：${activity}。`;
   const state = story
     ? ''
-    : `${touchInstruction}${sceneInstruction}\n用简体中文回复，${mode === 'touch-library' ? '每条台词不超过100字，批次按要求完整返回JSON' : structured && mode === 'chat' && config.inlinePresentation ? '日常聊天通常不超过100字；用户要求解释、步骤或分析时按需展开，正文只写角色台词并按约定的 JSON 格式输出' : '日常聊天通常不超过100字；用户要求解释、步骤或分析时按需展开，只返回角色台词'}。${Persona.responseInstruction}\n\n原作检索证据（带来源ID，不要输出ID或照抄控制码）：\n${mode === 'chat' ? selected.evidence : canon.evidence}\n${sceneStateText}\n已确认剧情：${JSON.stringify(context.story)}；成人素材开关：${context.adultMode}。\n${stats.careEnabled === false ? '养成数值影响已暂停，不根据保存的数值推断角色饥饿、疲惫或需要清洁。' : `当前状态：饱腹${Math.round(stats.hunger || 0)}，精力${Math.round(stats.energy || 0)}，洁净度${Math.round(stats.cleanliness ?? 85)}。`}`;
+    : `${touchInstruction}${sceneInstruction}\n用简体中文回复，${mode === 'touch-library' ? '每条台词不超过100字，批次按要求完整返回JSON' : structured && mode === 'chat' && config.inlinePresentation ? '日常聊天通常不超过100字；用户要求解释、步骤或分析时按需展开，正文只写角色台词并按约定格式输出' : '日常聊天通常不超过100字；用户要求解释、步骤或分析时按需展开，只返回角色台词'}。${Persona.responseInstruction}\n\n原作检索证据（带来源ID，不要输出ID或照抄控制码）：\n${mode === 'chat' ? selected.evidence : canon.evidence}\n${sceneStateText}\n已确认剧情：${JSON.stringify(context.story)}；成人素材开关：${context.adultMode}。\n${stats.careEnabled === false ? '养成数值影响已暂停，不根据保存的数值推断角色饥饿、疲惫或需要清洁。' : `当前状态：饱腹${Math.round(stats.hunger || 0)}，精力${Math.round(stats.energy || 0)}，洁净度${Math.round(stats.cleanliness ?? 85)}。`}`;
   const prefix = story ? [protocol, storyInstruction(story)].filter(Boolean).join('\n') : [character, preferences].filter(Boolean).join('\n');
   const system = (content: string) => ({ role: 'system', content });
   const draft = mode === 'chat' && config.unsentReply?.length
@@ -396,7 +398,7 @@ export async function generateDialogue(
   )
     body.messages.push({ role: 'system', content: instruction });
   if (structured && mode === 'chat') {
-    if (!json && !story) body.messages.push(system('回复 JSON 可增加 plan 字段。' + planInstruction));
+    if (!json && !story) body.messages.push(system((usePacket ? 'HEAD' : '回复 JSON') + ' 可增加 plan 字段。' + planInstruction));
     if (config.sceneState || config.sceneMarks?.length) {
       const target = '回复 JSON';
       const candidates = { sceneChange: config.sceneChoices, sceneMark: config.sceneMarks, sceneAction: config.sceneActions };
@@ -411,8 +413,12 @@ export async function generateDialogue(
     }
     if (inline) {
       const hint = inlineAppearanceHint(config.inlineAppearanceContext);
-      if (hint) body.messages.push(system(hint.replace('填 null','填 []')));
+      if (hint && !usePacket) body.messages.push(system(hint.replace('填 null','填 []')));
       if (config.appearanceInstruction) body.messages.push(system(config.appearanceInstruction));
+      if (usePacket) body.messages.push(system(inlineProtocolInstruction({
+        moodTable: Mood.table() || [], appearanceContext: config.inlineAppearanceContext,
+        separateAppearance: !!config.appearanceInstruction,
+      })));
     } else
       body.messages.push({
         role: 'system',
@@ -438,6 +444,7 @@ export async function generateDialogue(
     });
   const routing = mode === 'chat' && config.frontendRouting ? config.frontendRouting : null;
   const prefixParser = json ? new DialoguePrefix() : null;
+  const packetParser = usePacket ? new PacketStreamParser() : null;
   const filter = !json && routing?.streaming && structured ? new StreamDialogueFilter() : null;
   const memories = config.memories as { _validate?(): boolean } | undefined;
   const valid = () =>
@@ -525,7 +532,8 @@ export async function generateDialogue(
         bufferedReply = true;
         return;
       }
-      emit(prefixParser ? prefixParser.push(delta) : filter ? filter.push(delta) : delta);
+      const text = prefixParser ? prefixParser.push(delta) : filter ? filter.push(delta) : delta;
+      emit(packetParser ? packetParser.push(text) : text);
     },
   );
   const usage = turnUsage(usages);
@@ -543,7 +551,7 @@ export async function generateDialogue(
       { code: visible.error },
     );
   const legacy = inline && (!config.provider || config.provider === 'chat') && visible.text.startsWith(HEAD_START);
-  if (json && visible.finish !== 'stop') {
+  if ((json || legacy) && visible.finish !== 'stop') {
     if (visible.finish === 'length') throw Error('回复已达输出上限，请重新发送');
     throw Error(legacy ? '模型回复缺少正常结束标记，请重新发送' : '模型回复未完成，请重新发送');
   }
