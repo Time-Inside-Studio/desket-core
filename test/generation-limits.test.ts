@@ -33,3 +33,19 @@ test('persona defaults update tracked values and preserve custom values', () => 
   expect(resolve({ai:{persona:''},personaSource:source},'test.role',persona).value).toBe('');
   expect(resolve({},'test.role',persona).value).toBe('new default');
 });
+
+test('Interactions reserves the configured chat budget for thinking and text, preserving explicit limits', () => {
+  const config = {provider:'interactions', maxOutputTokens:8192};
+  expect(outputBudget({config, text:'你好'})).toEqual({tokens:8192, reason:'model-reserve', limit:8192});
+  expect(outputBudget({config, text:'为什么？'}).tokens).toBe(8192);
+  expect(outputBudget({config, maxTokens:128}).tokens).toBe(128);
+  expect(outputBudget({config:{...config,maxOutputTokens:256}}).tokens).toBe(256);
+});
+
+test('Responses short chat reserves the configured ceiling while respecting per-request caps', () => {
+  const config = { provider: 'responses', model: 'example', maxOutputTokens: 4096 };
+  expect(outputBudget({ config, text: 'hi' }).tokens).toBe(4096);
+  expect(outputBudget({ config, text: 'why?', maxTokens: 192 }).tokens).toBe(192);
+  expect(outputBudget({ config, text: 'hi', maxTokens: 9000 }).tokens).toBe(4096);
+  expect(outputBudget({ config: {...config,provider:'chat'}, text: 'hi' }).tokens).toBe(512);
+});

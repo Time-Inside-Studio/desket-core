@@ -1,4 +1,4 @@
-import { outputMode } from './model-providers';
+import { outputMode, reasoningLevels } from './model-providers';
 
 type Json = Record<string, any>;
 export const samplingLimits = {
@@ -68,7 +68,8 @@ function appendToolResults(protocol: string, input: Json[], assistant: Json, res
 
 /** No host, URL or credential is ever selected by the model. */
 export function encodeModelRequest(protocol:string, body:Json, stream:boolean, base=''): Json {
-  const { sampling: rawSampling, ...requestBody } = body;
+  const { sampling: rawSampling, reasoningEffort, ...requestBody } = body;
+  const effort = reasoningLevels(protocol).includes(reasoningEffort) ? reasoningEffort : undefined;
   const sampling = validateModelSampling(rawSampling);
   const host = /^https:\/\/([^/:?#]+)/i.exec(base)?.[1].toLowerCase();
   if (protocol === 'chat') {
@@ -124,6 +125,7 @@ export function encodeModelRequest(protocol:string, body:Json, stream:boolean, b
   if (protocol === 'interactions') {
     if (system) request.system_instruction = system;
     if (body.max_tokens) request.generation_config = {max_output_tokens:body.max_tokens};
+    if (effort) (request.generation_config ??= {}).thinking_level = effort;
     for (const key of ['temperature', 'top_p'] as const) {
       if (sampling[key] !== undefined && host !== 'generativelanguage.googleapis.com') (request.generation_config ??= {})[key] = sampling[key];
     }
@@ -131,9 +133,10 @@ export function encodeModelRequest(protocol:string, body:Json, stream:boolean, b
     return request;
   }
   if (system) request.instructions = system;
+  if (effort) request.reasoning = { effort };
   if (body.max_tokens) request.max_output_tokens = body.max_tokens;
   const mode = outputMode(protocol,base);
-  if (Number.isFinite(body.temperature) && !/^https:\/\/(?:api\.openai\.com|api\.moonshot\.(cn|ai))\//i.test(base)) request.temperature = body.temperature;
+  if (!effort && Number.isFinite(body.temperature) && !/^https:\/\/(?:api\.openai\.com|api\.moonshot\.(cn|ai))\//i.test(base)) request.temperature = body.temperature;
   for (const key of ['temperature', 'top_p'] as const) {
     if (sampling[key] !== undefined) request[key] = sampling[key];
   }
@@ -165,6 +168,8 @@ function finish(protocol:string,data:Json) {
   }
   if (data.status==='completed') return 'stop';
   const reason=data.incomplete_details?.reason;
+  // Gemini can exhaust max_output_tokens in thought alone, with no incomplete_details.
+  if (protocol === 'interactions' && data.status === 'incomplete' && !reason) return 'length';
   return reason==='max_output_tokens'?'length':reason==='content_filter'?'content_filter':null;
 }
 function envelope(text:string,reason:string|null,raw?:Json) {
@@ -173,11 +178,12 @@ function envelope(text:string,reason:string|null,raw?:Json) {
     const cached = raw.input_tokens_details?.cached_tokens ?? raw.cache_read_input_tokens ?? raw.total_cached_tokens;
     const input = raw.input_tokens ?? raw.prompt_tokens ?? raw.total_input_tokens;
     const prompt = input == null ? undefined : input + (raw.cache_read_input_tokens ?? 0) + (raw.cache_creation_input_tokens ?? 0);
+    const reasoning = raw.output_tokens_details?.reasoning_tokens ?? raw.total_thought_tokens;
     const completion = raw.output_tokens ?? raw.completion_tokens ?? raw.total_output_tokens;
     value.usage = {prompt_tokens:prompt,completion_tokens:completion,total_tokens:raw.total_tokens ??
       (Number.isFinite(prompt) && Number.isFinite(completion) ? prompt+completion : undefined),
       ...(Number.isSafeInteger(cached)?{prompt_tokens_details:{cached_tokens:cached}}:{}),
-      ...(raw.output_tokens_details?.reasoning_tokens != null?{completion_tokens_details:{reasoning_tokens:raw.output_tokens_details.reasoning_tokens}}:{})};
+      ...(Number.isSafeInteger(reasoning)?{completion_tokens_details:{reasoning_tokens:reasoning}}:{})};
   }
   return value;
 }
@@ -258,6 +264,8 @@ export class ModelStream {
       const index=event.index ?? event.step_index ?? 0;
       if (type==='step.start') {
         this.steps.set(index,event.step?.type);
+        // Gemini can include the first text part in step.start before any deltas.
+        if (event.step?.type === 'model_output') delta = textParts(event.step.content, 'text');
         if (event.step?.type === 'function_call') this.functions.set(index, { item: event.step, args: '' });
       }
       const call = this.functions.get(index);

@@ -62,6 +62,7 @@ export interface ModelDialogueInput {
     contextStarted?: number;
     appearanceInstruction?: string;
     model: string;
+    reasoningEffort?: import('./model-providers').ReasoningEffort;
     frontendRouting?: { streaming?: boolean };
     inlineAppearanceContext?: Instructions['appearanceContext'];
     maxOutputTokens?: number;
@@ -349,6 +350,7 @@ export async function generateDialogue(
   const body: ChatBody = {
     model: config.model.trim(),
     temperature: 0.8,
+    ...(config.reasoningEffort ? { reasoningEffort: config.reasoningEffort } : {}),
     ...(config.sampling ? { sampling: validateModelSampling(config.sampling) } : {}),
     ...(json?.format ? {response_format:json.format} : {}),
     max_tokens: budget,
